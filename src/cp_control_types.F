@@ -400,6 +400,8 @@ MODULE cp_control_types
       REAL(KIND=dp)                        :: actual_time = 0.0_dp
       REAL(KIND=dp), DIMENSION(:), POINTER :: polarisation => NULL()
       INTEGER                              :: envelop_id = 0
+      ! CONSTANT and RAMP: the window steps as times of MOTION%MD%TIMESTEP (1 a.u. for a caller
+      ! without an input root); GAUSSIAN: T0 and SIGMA; CUSTOM: the samples' time step, then the samples
       REAL(KIND=dp), DIMENSION(:), POINTER :: envelop_r_vars => NULL()
       INTEGER, DIMENSION(:), POINTER       :: envelop_i_vars => NULL()
       REAL(KIND=dp)                        :: strength = 0.0_dp
@@ -407,6 +409,8 @@ MODULE cp_control_types
       REAL(KIND=dp)                        :: phase_offset = 0.0_dp
       REAL(KIND=dp)                        :: wavelength = 0.0_dp
       REAL(KIND=dp), DIMENSION(3)          :: vec_pot_initial = 0.0_dp
+      ! slack of a window edge against an accumulated time
+      REAL(KIND=dp)                        :: window_tol = 0.0_dp
    END TYPE efield_type
 
    TYPE efield_p_type

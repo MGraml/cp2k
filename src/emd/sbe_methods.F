@@ -369,7 +369,6 @@ CONTAINS
       INTEGER, INTENT(IN), OPTIONAL                      :: step_opt
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: dt_opt
 
-      INTEGER                                            :: step
       REAL(KIND=dp)                                      :: dt
 
       ! If there is no field, just output zeros
@@ -381,14 +380,13 @@ CONTAINS
 
       ! Continue with time-dependent field
 
-      ! Determine dt and step
+      ! Determine dt; make_field reads the time alone, its CONSTANT and RAMP windows being times
       dt = 0.0_dp
       IF (PRESENT(dt_opt)) dt = dt_opt
-      step = 0
-      IF (PRESENT(step_opt)) step = step_opt
+      MARK_USED(step_opt)
 
       ! Next field
-      CALL make_field(sbe_env%dft_control, field_next, sbe_env%sim_step + step, sbe_env%sim_time + dt)
+      CALL make_field(sbe_env%dft_control, field_next, sbe_env%sim_time + dt)
 
       ! Next vector potential, by trapezoidal rule
       vecpot_next(:) = sbe_env%vector_potential(:) - &

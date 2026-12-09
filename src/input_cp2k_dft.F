@@ -2168,8 +2168,7 @@ CONTAINS
                           description="Linearizes the BSE propagation, whose response is then linear in its "// &
                           "perturbation: the electric delta kick "// &
                           "[APPLY_DELTA_PULSE](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.APPLY_DELTA_PULSE) "// &
-                          "or a [DFT%EFIELD](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD) with "// &
-                          "[ENVELOP](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD.ENVELOP) GAUSSIAN or CUSTOM. "// &
+                          "or a [DFT%EFIELD](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD). "// &
                           "The linearized propagation needs "// &
                           "[SUBSYS%CELL%PERIODIC](#CP2K_INPUT.FORCE_EVAL.SUBSYS.CELL.PERIODIC) NONE, "// &
                           "does not support "// &
@@ -2223,8 +2222,9 @@ CONTAINS
          "largest time step up to t*, or t*/4 without TDA. t* is the smallest of the RK4 stability "// &
          "limit of the active levels alone (a kernel can lower the true one) "// &
          "and, per [DFT%EFIELD](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD), its GAUSSIAN "// &
-         "[SIGMA](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD.GAUSSIAN_ENV.SIGMA) and a tenth of the period of "// &
-         "its EFIELD frequency: the [WAVELENGTH](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD.WAVELENGTH) frequency plus the "// &
+         "[SIGMA](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD.GAUSSIAN_ENV.SIGMA), its shortest CONSTANT or RAMP "// &
+         "window, whose edges converge to first order, and a tenth of the period of its EFIELD "// &
+         "frequency: the [WAVELENGTH](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD.WAVELENGTH) frequency plus the "// &
          "[TDA_SHIFT_TO_FIRST_PEAK](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.RTBSE.TDA_SHIFT_TO_FIRST_PEAK) "// &
          "shift. The run header prints t* and its bound. A continuation keeps the stored time step, "// &
          "rescaling STEPS.", &

@@ -1066,20 +1066,20 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Recalculates the field for index range given by orig_start and i_start,
-!>        with times taken from the times array
+!>        at the times step*time_step the propagation uses, which the trace need not hold yet
 !> \param fields Array, where relevant indices are recalculated
-!> \param times Array of input times
 !> \param orig_start original start (in case of restarts)
 !> \param i_start current start
 !> \param dft_control DFT parameters
+!> \param time_step time step of the propagation [a.u.]
 !> \date 11.2025
 !> \author Stepan Marek
 ! **************************************************************************************************
-   SUBROUTINE recalculate_fields(fields, times, orig_start, i_start, dft_control)
+   SUBROUTINE recalculate_fields(fields, orig_start, i_start, dft_control, time_step)
       COMPLEX(KIND=dp), DIMENSION(:, :), POINTER         :: fields
-      REAL(KIND=dp), DIMENSION(:), POINTER               :: times
       INTEGER                                            :: orig_start, i_start
       TYPE(dft_control_type), POINTER                    :: dft_control
+      REAL(KIND=dp), INTENT(IN)                          :: time_step
 
       INTEGER                                            :: i, max_n
       REAL(KIND=dp), DIMENSION(3)                        :: field
@@ -1091,7 +1091,8 @@ CONTAINS
          fields(:, 1:max_n) = 0.0_dp
       ELSE
          DO i = 1, max_n
-            CALL make_field(dft_control, field, i + orig_start - 1, times(i))
+            ! the time of step i + orig_start - 1 as the propagation sets it, not a time read back
+            CALL make_field(dft_control, field, REAL(i + orig_start - 1, dp)*time_step)
             fields(:, i) = field(:)
          END DO
       END IF

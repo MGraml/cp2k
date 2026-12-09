@@ -269,14 +269,20 @@ CONTAINS
       NULLIFY (keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="START_STEP", &
-                          description="First step the field is applied ", &
+                          description="First step the field is applied, counted in "// &
+                          "[MOTION%MD%TIMESTEP](#CP2K_INPUT.MOTION.MD.TIMESTEP). The window is "// &
+                          "fixed as a time with this input's TIMESTEP when the input is read, so it keeps that "// &
+                          "time when [AUTO_TIMESTEP](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.RTBSE.AUTO_TIMESTEP) "// &
+                          "resets the time step.", &
                           usage="START_STEP 0", &
                           default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="END_STEP", &
-                          description="Last step the field is applied", &
+                          description="Last step the field is applied, counted in "// &
+                          "[MOTION%MD%TIMESTEP](#CP2K_INPUT.MOTION.MD.TIMESTEP); a negative value "// &
+                          "applies it to the end. The window is fixed as a time when the input is read.", &
                           usage="END_STEP 2", &
                           default_i_val=-1)
       CALL section_add_keyword(section, keyword)
@@ -335,28 +341,39 @@ CONTAINS
       NULLIFY (keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="START_STEP_IN", &
-                          description="Step when the electric field starts to be applied ", &
+                          description="Step when the electric field starts to be applied, counted in "// &
+                          "[MOTION%MD%TIMESTEP](#CP2K_INPUT.MOTION.MD.TIMESTEP). The ramp is "// &
+                          "fixed as times with this input's TIMESTEP when the input is read, so it keeps those "// &
+                          "times when [AUTO_TIMESTEP](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.RTBSE.AUTO_TIMESTEP) "// &
+                          "resets the time step.", &
                           usage="START_STEP_IN 0", &
                           default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="END_STEP_IN", &
-                          description="Step when the field reaches the full strength", &
+                          description="Step when the field reaches the full strength, counted in "// &
+                          "[MOTION%MD%TIMESTEP](#CP2K_INPUT.MOTION.MD.TIMESTEP); with a value not above "// &
+                          "[START_STEP_IN](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD.RAMP_ENV.START_STEP_IN) the field jumps to "// &
+                          "full strength after step START_STEP_IN. Fixed as a time when the input is read.", &
                           usage="END_STEP_IN 2", &
                           default_i_val=-1)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="START_STEP_OUT", &
-                          description="Step when the field starts to vanish ", &
+                          description="Step when the field starts to vanish, counted in "// &
+                          "[MOTION%MD%TIMESTEP](#CP2K_INPUT.MOTION.MD.TIMESTEP) and fixed as a time when the "// &
+                          "input is read.", &
                           usage="START_STEP_OUT 0", &
                           default_i_val=0)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="END_STEP_OUT", &
-                          description="Step when the field disappears", &
+                          description="Step when the field disappears, counted in "// &
+                          "[MOTION%MD%TIMESTEP](#CP2K_INPUT.MOTION.MD.TIMESTEP); zero or a negative value keeps "// &
+                          "the full strength to the end. Fixed as a time when the input is read.", &
                           usage="END_STEP_OUT 2", &
                           default_i_val=-1)
       CALL section_add_keyword(section, keyword)

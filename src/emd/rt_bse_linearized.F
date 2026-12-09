@@ -70,10 +70,10 @@ MODULE rt_bse_linearized
                                               force_env_type
    USE global_types,                    ONLY: global_environment_type
    USE input_constants,                 ONLY: &
-        custom_env, do_potential_truncated, evGW0, gaussian_env, rtp_bse_ham_gw, &
-        rtp_bse_header_bse, rtp_bse_header_ipa, rtp_bse_header_rpa, rtp_bse_header_tdhf, &
-        rtp_bse_screening_alpha, rtp_bse_screening_bare, rtp_bse_screening_none, &
-        rtp_bse_screening_screened, use_rt_restart
+        constant_env, custom_env, do_potential_truncated, evGW0, gaussian_env, ramp_env, &
+        rtp_bse_ham_gw, rtp_bse_header_bse, rtp_bse_header_ipa, rtp_bse_header_rpa, &
+        rtp_bse_header_tdhf, rtp_bse_screening_alpha, rtp_bse_screening_bare, &
+        rtp_bse_screening_none, rtp_bse_screening_screened, use_rt_restart
    USE input_cp2k_check,                ONLY: rtbse_kernel_defaults
    USE kinds,                           ONLY: default_string_length,&
                                               dp
@@ -495,13 +495,18 @@ CONTAINS
    END SUBROUTINE initialize_frequency_window
 
 ! **************************************************************************************************
-!> \brief Sets the time step bound t* and, under AUTO_TIMESTEP, TIMESTEP and STEPS.
-!>        t* = MIN(2√2 / Ω_max, 2π / (n_p Ω_src), σ_min): the RK4 stability bound of the window of
-!>        initialize_frequency_window and, with an EFIELD, n_p = 10 steps per period of the fastest EFIELD
-!>        frequency Ω_src = max_f (ω_L,f + Ω_0) and the smallest GAUSSIAN width σ_min (ω_L,f = 2π c/λ_f, zero
-!>        without a carrier or for CUSTOM; Ω_0 the first-peak shift). The field terms bound accuracy, not
-!>        stability, and a CUSTOM table's own frequencies are not seen. AUTO_TIMESTEP covers STEPS*TIMESTEP
-!>        within t*/g (g = 1 for TDA, 4 without); a continuation inherits the stored dt and rescales STEPS.
+!> \brief Sets the time step: the analytic RK4 stability bound t* = 2√2 / Ω_max (a.u.) from the
+!>        window of initialize_frequency_window, and under AUTO_TIMESTEP the TIMESTEP and STEPS
+!>        that cover the input window STEPS*TIMESTEP within t*/g (grace factor g = 1 for TDA, 4
+!>        without); on restart it inherits the original dt from the trace and only rescales STEPS.
+!>        With an EFIELD, t* = MIN(2√2 / Ω_max, 2π / (n_p Ω_src), σ_min, w_min), n_p = 10 steps per
+!>        period, Ω_src = max_f (ω_L,f + Ω_0) (ω_L,f = 2π c/λ_f, zero without a carrier or for CUSTOM;
+!>        Ω_0 the first-peak shift, zero in the lab frame), σ_min = min_f |SIGMA_f| over the GAUSSIAN
+!>        fields f and w_min the shortest positive length inside [0, STEPS*TIMESTEP] of a CONSTANT
+!>        window [r_1, r_2] or a RAMP's [r_1, r_4] with an edge inside the run (r_k the window's times).
+!>        The field terms bound accuracy, since a source cannot destabilise RK4: the Ω_src term puts
+!>        n_p steps in a period, the σ term resolves the envelope and the w_min term puts stage times
+!>        in every window. A CUSTOM table's own frequencies are not seen.
 !> \param rtbse_env Entry point - rtbse environment, with omega_max and omega_shift set
 !> \author Maximilian Graml (11.26)
 ! **************************************************************************************************
@@ -512,27 +517,32 @@ CONTAINS
 
       CHARACTER(LEN=24)                                  :: grace_clause
       CHARACTER(LEN=256)                                 :: hint_msg
-      INTEGER                                            :: handle, i_field, n_steps_new
-      LOGICAL                                            :: continuation, has_custom_field
-      REAL(KIND=dp)                                      :: grace_factor, omega_carrier, omega_src, &
-                                                            rk4_bound, sigma_min, sim_dt_as, &
-                                                            total_time
+      INTEGER                                            :: handle, i, i_field, i_stage, n_steps_new
+      LOGICAL                                            :: continuation, field_acts, &
+                                                            has_custom_field, has_field_jump, &
+                                                            window_sets_maximum_timestep
+      REAL(KIND=dp) :: grace_factor, omega_carrier, omega_src, rk4_bound, sigma_min, sim_dt_as, &
+         total_time, window_end, window_length_min, window_start
+      REAL(KIND=dp), DIMENSION(3)                        :: field_stage
       TYPE(efield_type), POINTER                         :: efield
 
       CALL timeset(routineN, handle)
 
       ! Steps:
-      !   1. The RK4 bound 2√2 / Ω_max; refuse a non-positive Ω_max or TIMESTEP
-      !   2. t* from the RK4 bound and the EFIELD's frequency and widths; warn about a CUSTOM field under AUTO_TIMESTEP
+      !   1. t* = 2√2 / Ω_max; refuse a non-positive Ω_max or TIMESTEP
+      !   2. The propagation time; with an EFIELD its frequency, a Gaussian's width and the shortest CONSTANT
+      !      or RAMP window in t*; in a fresh run, warn when AUTO_TIMESTEP meets a CUSTOM envelope and when the
+      !      field jumps inside the run, at a CONSTANT edge or a RAMP edge without positive length
       !   3. The grace factor g, 1 in TDA and 4 in ABBA, and whether this run continues one
       !   4. Continuation: inherit the stored dt and rescale STEPS to the propagation time
-      !   5. Fresh run: the largest dt ≤ t*/g (to 1e-9) that tiles the propagation time
+      !   5. Fresh run: the largest dt ≤ t*/g (to 1e-9) that tiles the propagation time; warn when a field window sets it
       !   6. Continuation: refuse a dt above this run's RK4 bound, warn above t*/g (to 1e-9)
+      !   7. A fresh run with an EFIELD: warn when the field is zero at every RK4 stage time
 
-      ! 1. The RK4 bound 2√2 / Ω_max; refuse a non-positive Ω_max or TIMESTEP
+      ! 1. t* = 2√2 / Ω_max; refuse a non-positive Ω_max or TIMESTEP
       IF (rtbse_env%omega_max > 0.0_dp) THEN
-         ! 2√2 / Ω_max  (a.u.; imaginary-axis RK4 bound |R(iy)| ≤ 1 at y = 2√2)
-         rk4_bound = 2.0_dp*SQRT(2.0_dp)/rtbse_env%omega_max
+         ! t* = 2√2 / Ω_max  (a.u.; imaginary-axis RK4 bound |R(iy)| ≤ 1 at y = 2√2)
+         rtbse_env%maximum_timestep = 2.0_dp*SQRT(2.0_dp)/rtbse_env%omega_max
       ELSE
          CALL cp_abort(__LOCATION__, &
                        "Error in estimating maximum timestep: largest KS/GW gap is "// &
@@ -545,14 +555,22 @@ CONTAINS
                        "Linearized RT-BSE needs a positive MOTION%MD%TIMESTEP")
       END IF
       rtbse_env%sim_dt_input = rtbse_env%sim_dt
-
-      ! 2. t* from the RK4 bound and the EFIELD's frequency and widths; warn about a CUSTOM field under AUTO_TIMESTEP
-      rtbse_env%maximum_timestep = rk4_bound
       rtbse_env%maximum_timestep_set_by = "RK4 stability"
+
+      ! 2. The propagation time; with an EFIELD its frequency, a Gaussian's width and the shortest CONSTANT
+      !    or RAMP window in t*; in a fresh run, warn when AUTO_TIMESTEP meets a CUSTOM envelope and when the
+      !    field jumps inside the run, at a CONSTANT edge or a RAMP edge without positive length
+      ! the field's caps below bound accuracy, not stability: step 6 compares with the RK4 bound alone
+      rk4_bound = rtbse_env%maximum_timestep
+      ! the propagation time STEPS*TIMESTEP as input, which AUTO_TIMESTEP keeps
+      total_time = REAL(MAX(0, rtbse_env%sim_nsteps), dp)*rtbse_env%sim_dt
+      window_sets_maximum_timestep = .FALSE.
       IF (rtbse_env%dft_control%apply_efield_field) THEN
          omega_src = 0.0_dp
          sigma_min = HUGE(0.0_dp)
+         window_length_min = HUGE(0.0_dp)
          has_custom_field = .FALSE.
+         has_field_jump = .FALSE.
          DO i_field = 1, SIZE(rtbse_env%dft_control%efield_fields)
             efield => rtbse_env%dft_control%efield_fields(i_field)%efield
             ! ω_L = 2π c/λ as make_field's carrier; none without a WAVELENGTH or for CUSTOM
@@ -563,10 +581,47 @@ CONTAINS
             END IF
             ! in the first-peak frame the source's OV block oscillates at up to ω_L + Ω_0
             omega_src = MAX(omega_src, omega_carrier + rtbse_env%omega_shift)
-            ! SIGMA, which the input check requires positive
-            IF (efield%envelop_id == gaussian_env) sigma_min = MIN(sigma_min, efield%envelop_r_vars(2))
+            ! make_field squares (t - T0)/SIGMA, so |SIGMA| is the width, the default -1 included;
+            ! SIGMA 0 is refused before the SCF
+            IF (efield%envelop_id == gaussian_env) sigma_min = MIN(sigma_min, ABS(efield%envelop_r_vars(2)))
+            ! the times the field is on: a CONSTANT window [r_1, r_2], open for END_STEP < 0, or a RAMP's
+            ! [r_1, r_4], open for END_STEP_OUT ≤ 0, as make_field reads them; only the part inside the run counts
+            IF (efield%envelop_id == constant_env .OR. efield%envelop_id == ramp_env) THEN
+               ! a CONSTANT, which has no END_STEP_OUT, stays out of the RAMP arm, since .AND. need not short-circuit
+               IF (efield%envelop_id == constant_env) THEN
+                  IF (efield%envelop_r_vars(2) >= 0.0_dp) THEN
+                     window_end = MIN(total_time, efield%envelop_r_vars(2))
+                  ELSE
+                     window_end = total_time
+                  END IF
+               ELSE IF (efield%envelop_i_vars(4) > 0) THEN
+                  window_end = MIN(total_time, efield%envelop_r_vars(4))
+               ELSE
+                  window_end = total_time
+               END IF
+               window_start = MAX(0.0_dp, efield%envelop_r_vars(1))
+               ! a zero-length window has no length to resolve, step 7 warns if it falls between stage times;
+               ! a window over the whole run has no edge in it
+               IF (window_end > window_start) THEN
+                  IF (window_start > 0.0_dp .OR. window_end < total_time) THEN
+                     window_length_min = MIN(window_length_min, window_end - window_start)
+                     ! a CONSTANT edge jumps within one step
+                     IF (efield%envelop_id == constant_env) has_field_jump = .TRUE.
+                  END IF
+                  ! a RAMP edge without positive length jumps too, the in edge even at START_STEP_IN 0, since
+                  ! make_field holds the field off through r_1; a RAMP edge of positive length only bends it
+                  IF (efield%envelop_id == ramp_env) THEN
+                     IF (efield%envelop_i_vars(2) <= efield%envelop_i_vars(1) .AND. &
+                         efield%envelop_r_vars(1) >= 0.0_dp) has_field_jump = .TRUE.
+                     IF (efield%envelop_i_vars(4) > 0 .AND. efield%envelop_i_vars(4) <= efield%envelop_i_vars(3) .AND. &
+                         window_end < total_time) has_field_jump = .TRUE.
+                  END IF
+               END IF
+            END IF
             IF (efield%envelop_id == custom_env) has_custom_field = .TRUE.
          END DO
+         ! t* = MIN(2√2 / Ω_max, 2π / (n_p Ω_src), σ_min, w_min), n_p = steps_per_period; each field term bounds
+         ! accuracy, and the one that binds goes to maximum_timestep_set_by
          IF (omega_src > 0.0_dp) THEN
             IF (twopi/(steps_per_period*omega_src) < rtbse_env%maximum_timestep) THEN
                rtbse_env%maximum_timestep = twopi/(steps_per_period*omega_src)
@@ -577,15 +632,39 @@ CONTAINS
             rtbse_env%maximum_timestep = sigma_min
             rtbse_env%maximum_timestep_set_by = "GAUSSIAN SIGMA"
          END IF
+         window_sets_maximum_timestep = window_length_min < rtbse_env%maximum_timestep
+         IF (window_sets_maximum_timestep) THEN
+            rtbse_env%maximum_timestep = window_length_min
+            rtbse_env%maximum_timestep_set_by = "CONSTANT or RAMP window"
+         END IF
          rtbse_env%field_omega_src = omega_src
          IF (sigma_min < HUGE(0.0_dp)) rtbse_env%field_sigma_min = sigma_min
          ! a continuation can change neither the EFIELD nor the time step, so only a fresh run warns
-         IF (has_custom_field .AND. rtbse_env%auto_timestep .AND. rtbse_env%sim_start == 0) THEN
-            CALL cp_warn(__LOCATION__, &
-                         "DFT%REAL_TIME_PROPAGATION%RTBSE%AUTO_TIMESTEP does not bound the time step by the "// &
-                         "samples of a DFT%EFIELD with ENVELOP CUSTOM (CUSTOM_ENV%TIMESTEP); the run nevertheless "// &
-                         "uses the t* of the run header. To resolve the samples, switch AUTO_TIMESTEP off and set "// &
-                         "MOTION%MD%TIMESTEP and MOTION%MD%STEPS by hand.")
+         IF (rtbse_env%sim_start == 0) THEN
+            IF (has_custom_field .AND. rtbse_env%auto_timestep) THEN
+               CALL cp_warn(__LOCATION__, &
+                            "DFT%REAL_TIME_PROPAGATION%RTBSE%AUTO_TIMESTEP bounds the time step by the energy "// &
+                            "span of the active levels, each EFIELD's carrier, each GAUSSIAN's SIGMA and each "// &
+                            "CONSTANT or RAMP window, not by the samples of a CUSTOM envelope; to resolve those "// &
+                            "samples, switch AUTO_TIMESTEP off and set MOTION%MD%TIMESTEP by hand, scaling "// &
+                            "MOTION%MD%STEPS and the steps of any CONSTANT or RAMP window by the same factor, since "// &
+                            "without AUTO_TIMESTEP those count in MOTION%MD%TIMESTEP.")
+            END IF
+            IF (has_field_jump) THEN
+               CALL cp_warn(__LOCATION__, &
+                            "A DFT%EFIELD jumps on or off inside this linearized RT-BSE run: at an edge of ENVELOP "// &
+                            "CONSTANT (CONSTANT_ENV%START_STEP above 0, or a non-negative END_STEP below "// &
+                            "MOTION%MD%STEPS, with the field on for a positive time in the run), or at a RAMP "// &
+                            "edge without positive length "// &
+                            "(RAMP_ENV%END_STEP_IN not above START_STEP_IN, as by default, or END_STEP_OUT above 0 "// &
+                            "and not above START_STEP_OUT). At each jump one RK4 step samples the field on both "// &
+                            "sides of it, so the response converges only to first order in the time step. To "// &
+                            "converge it to second order, use ENVELOP RAMP with each edge inside "// &
+                            "the run of positive length (RAMP_ENV%END_STEP_IN above START_STEP_IN, END_STEP_OUT "// &
+                            "above START_STEP_OUT). To shrink the first-order error, with "// &
+                            "DFT%REAL_TIME_PROPAGATION%RTBSE%AUTO_TIMESTEP off, lower MOTION%MD%TIMESTEP while "// &
+                            "raising MOTION%MD%STEPS and the steps of every CONSTANT or RAMP window by the same factor.")
+            END IF
          END IF
       END IF
 
@@ -601,11 +680,11 @@ CONTAINS
                      rtbse_env%sim_dt_restart > 0.0_dp
 
       IF (rtbse_env%auto_timestep) THEN
-         ! the propagation time STEPS*TIMESTEP as input, which AUTO_TIMESTEP keeps
-         total_time = REAL(MAX(0, rtbse_env%sim_nsteps), dp)*rtbse_env%sim_dt
          IF (continuation) THEN
             ! 4. Continuation: inherit the stored dt and rescale STEPS to the propagation time
-            ! the trace fixes dt; a dt recomputed from the longer run would leave its time grid
+            ! Continuation: dt is frozen in the trace, so inherit it and only rescale the step count
+            ! to the requested window. Recomputing dt from the (longer) window would desync the trace
+            ! time-grid.
             n_steps_new = restart_step_count(rtbse_env%sim_nsteps, rtbse_env%sim_dt, &
                                              rtbse_env%sim_dt_restart)
             rtbse_env%sim_dt = rtbse_env%sim_dt_restart
@@ -616,10 +695,10 @@ CONTAINS
                ' as and setting STEPS to ', n_steps_new, '.'
             CALL cp_hint(__LOCATION__, TRIM(hint_msg))
          ELSE
-            ! 5. Fresh run: the largest dt ≤ t*/g (to 1e-9) that tiles the propagation time
-            ! SIGMA and the run time are input times, so their ratio can be a whole number that rounding
-            ! lifts by a few ulp; 1e-9, far above that rounding, keeps it whole and lets dt exceed t*/g by at
-            ! most 1e-9 relative
+            ! 5. Fresh run: the largest dt ≤ t*/g (to 1e-9) that tiles the propagation time; warn when a field window sets it
+            ! t* from a window or a SIGMA and the run time are input times, so their ratio can be an integer
+            ! that rounding lifts above, by up to eps·r_2/(r_2 - r_1) for a window [r_1, r_2]; 1e-9 exceeds
+            ! that while r_2/(r_2 - r_1) < 4e6, and lets dt exceed t*/g by at most 1e-9 relative
             n_steps_new = MAX(1, CEILING(total_time/(rtbse_env%maximum_timestep/grace_factor)*(1.0_dp - 1.0E-9_dp)))
             rtbse_env%sim_dt = total_time/REAL(n_steps_new, dp)
             rtbse_env%sim_nsteps = n_steps_new
@@ -628,6 +707,20 @@ CONTAINS
                'AUTO_TIMESTEP enabled. Resetting TIMESTEP to ', sim_dt_as, &
                ' as and STEPS to ', n_steps_new, '.'
             CALL cp_hint(__LOCATION__, TRIM(hint_msg))
+            ! a window a few steps long puts few stage times on a RAMP edge of positive length; a jump of the
+            ! field has the warning of step 2
+            IF (window_sets_maximum_timestep) THEN
+               CALL cp_warn(__LOCATION__, &
+                            "DFT%REAL_TIME_PROPAGATION%RTBSE%AUTO_TIMESTEP limits the time step by the shortest "// &
+                            "CONSTANT window or RAMP of a DFT%EFIELD within this run ("// &
+                            TRIM(ADJUSTL(cp_to_string(window_length_min*seconds*1e18_dp, '(F12.4)')))// &
+                            " as), so that RK4 samples the field inside it. That window spans only a few time "// &
+                            "steps, so a RAMP edge of positive length in it is resolved by only a few steps; its "// &
+                            "jumps, at a CONSTANT edge or a RAMP edge without positive length, are reported by "// &
+                            "the warning that a DFT%EFIELD jumps on or off. To converge the response, switch "// &
+                            "AUTO_TIMESTEP off and set MOTION%MD%TIMESTEP below the applied time step, raising "// &
+                            "MOTION%MD%STEPS and the steps of every CONSTANT or RAMP window by the same factor.")
+            END IF
          END IF
       END IF
 
@@ -661,6 +754,30 @@ CONTAINS
                                                    '(F12.4)')))//" as, set by "// &
                          TRIM(rtbse_env%maximum_timestep_set_by)//"); the run nevertheless propagates at that "// &
                          "time step. Start again with AUTO_TIMESTEP to stay below it.")
+         END IF
+      END IF
+
+      ! 7. A fresh run with an EFIELD: warn when the field is zero at every RK4 stage time
+      ! a continuation may legitimately start after the field ended; the test is on the sum of the fields
+      IF (rtbse_env%dft_control%apply_efield_field .AND. rtbse_env%sim_start == 0) THEN
+         field_acts = .FALSE.
+         ! the stage times i*dt + c*dt, c = 0, 1/2, 1, as the propagation loop sets them
+         DO i = 0, rtbse_env%sim_nsteps - 1
+            DO i_stage = 0, 2
+               CALL make_field(rtbse_env%dft_control, field_stage, &
+                               REAL(i, dp)*rtbse_env%sim_dt + 0.5_dp*REAL(i_stage, dp)*rtbse_env%sim_dt)
+               IF (ANY(field_stage /= 0.0_dp)) field_acts = .TRUE.
+            END DO
+            IF (field_acts) EXIT
+         END DO
+         IF (.NOT. field_acts) THEN
+            CALL cp_warn(__LOCATION__, &
+                         "The DFT%EFIELD is zero at every RK4 stage time t, t + dt/2 and t + dt of this run, "// &
+                         "so nothing drives its response. Under DFT%REAL_TIME_PROPAGATION%RTBSE%AUTO_TIMESTEP a "// &
+                         "CONSTANT window of zero length can fall between the stage times; switching "// &
+                         "AUTO_TIMESTEP off puts the stage times on the window's step. Otherwise the windows or "// &
+                         "pulses lie outside this run, or the AMPLITUDE is 0. A run whose field starts only in a "// &
+                         "later continuation can ignore this warning.")
          END IF
       END IF
 
@@ -1379,10 +1496,9 @@ CONTAINS
 
       ! L(rho_eval); TDA's readout completes the OV kernel with its conjugate transpose on VO
       CALL apply_liouvillian(rtbse_env, rho_eval, rtbse_env%eps_active, rtbse_env%rk4_coefficients)
-      ! E_j(t_stage), once per stage for every spin; the GAUSSIAN and CUSTOM envelopes the input check admits
-      ! read the time, not the step
+      ! E_j(t_stage), once per stage for every spin
       IF (rtbse_env%dft_control%apply_efield_field) THEN
-         CALL make_field(rtbse_env%dft_control, field_stage, rtbse_env%sim_step, t_stage)
+         CALL make_field(rtbse_env%dft_control, field_stage, t_stage)
       END IF
       DO i = 1, rtbse_env%n_spin
          IF (rtbse_env%dft_control%apply_efield_field) THEN
@@ -1422,7 +1538,7 @@ CONTAINS
       TYPE(rtbse_env_type), POINTER                      :: rtbse_env
 
       IF (rtbse_env%dft_control%apply_efield_field) THEN
-         CALL make_field(rtbse_env%dft_control, rtbse_env%field, rtbse_env%sim_step, rtbse_env%sim_time)
+         CALL make_field(rtbse_env%dft_control, rtbse_env%field, rtbse_env%sim_time)
       ELSE
          rtbse_env%field(:) = 0.0_dp
       END IF

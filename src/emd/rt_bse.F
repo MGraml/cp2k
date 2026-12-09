@@ -187,7 +187,7 @@ CONTAINS
       IF (.NOT. rtbse_env%restart_extracted) THEN
          ! the trace's first row precedes the time loop's first make_field; print_ft tests and subtracts it
          IF (rtbse_env%dft_control%apply_efield_field) THEN
-            CALL make_field(rtbse_env%dft_control, rtbse_env%field, rtbse_env%sim_start, rtbse_env%sim_time)
+            CALL make_field(rtbse_env%dft_control, rtbse_env%field, rtbse_env%sim_time)
          ELSE
             rtbse_env%field(:) = 0.0_dp
          END IF
@@ -747,7 +747,7 @@ CONTAINS
       END DO
       ! Determine the field at current time
       IF (rtbse_env%dft_control%apply_efield_field) THEN
-         CALL make_field(rtbse_env%dft_control, rtbse_env%field, rtbse_env%sim_step, rtbse_env%sim_time)
+         CALL make_field(rtbse_env%dft_control, rtbse_env%field, rtbse_env%sim_time)
       ELSE
          ! No field
          rtbse_env%field(:) = 0.0_dp

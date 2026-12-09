@@ -102,6 +102,7 @@ MODULE cp_control_utils
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'cp_control_utils'
 
    PUBLIC :: read_dft_control, &
+             efield_windows_to_time, &
              read_rixs_control, &
              read_mgrid_section, &
              read_qs_section, &
@@ -3492,6 +3493,36 @@ CONTAINS
          END IF
       END DO
    END SUBROUTINE read_efield_sections
+
+! **************************************************************************************************
+!> \brief Stores the CONSTANT and RAMP windows of every EFIELD as times of the input time step,
+!>        so that a time step changed after input reading leaves the field's times in place.
+!> \param dft_control holds the fields read by read_efield_sections
+!> \param time_step MOTION%MD%TIMESTEP [a.u.], or 1 for a caller without an input root, which
+!>        evaluates the field at t = 0 only
+!> \author Maximilian Graml
+! **************************************************************************************************
+   SUBROUTINE efield_windows_to_time(dft_control, time_step)
+      TYPE(dft_control_type), INTENT(INOUT)              :: dft_control
+      REAL(KIND=dp), INTENT(IN)                          :: time_step
+
+      INTEGER                                            :: i
+      TYPE(efield_type), POINTER                         :: efield
+
+      IF (.NOT. ASSOCIATED(dft_control%efield_fields)) RETURN
+      DO i = 1, SIZE(dft_control%efield_fields)
+         efield => dft_control%efield_fields(i)%efield
+         IF (efield%envelop_id /= constant_env .AND. efield%envelop_id /= ramp_env) CYCLE
+         ! the times derive from the input steps alone, so a second call converts them again
+         IF (ASSOCIATED(efield%envelop_r_vars)) DEALLOCATE (efield%envelop_r_vars)
+         ALLOCATE (efield%envelop_r_vars(SIZE(efield%envelop_i_vars)))
+         ! a negative sentinel step (an open END_STEP) stays negative as a time
+         efield%envelop_r_vars(:) = REAL(efield%envelop_i_vars(:), dp)*time_step
+         ! 1e-3 dt: above the rounding n²·eps·dt of a time accumulated over n steps up to n = 3e6,
+         ! far below one step
+         efield%window_tol = 1.0E-3_dp*time_step
+      END DO
+   END SUBROUTINE efield_windows_to_time
 
 ! **************************************************************************************************
 !> \brief reads the input parameters needed real time propagation

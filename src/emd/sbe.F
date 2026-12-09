@@ -181,7 +181,7 @@ CONTAINS
          ! Update the field to current value
          ! Vector potential holds value from last iteration
          IF (sbe_env%dft_control%apply_efield_field) THEN
-            CALL make_field(sbe_env%dft_control, sbe_env%field, sbe_env%sim_step, sbe_env%sim_time)
+            CALL make_field(sbe_env%dft_control, sbe_env%field, sbe_env%sim_time)
          END IF
          ! Output the field value to the file/to the __STDOUT__
          ! Default field is zero, so should be safe

@@ -22,15 +22,15 @@ MODULE input_cp2k_check
                                               cp_unit_set_release,&
                                               cp_unit_set_type
    USE input_constants,                 ONLY: &
-        cohsex_off, custom_env, do_qs, do_region_global, do_thermo_al, do_thermo_csvr, &
-        do_thermo_gle, do_thermo_nose, do_thermo_same_as_part, gaussian_env, mimic_run, negf_run, &
-        npt_f_ensemble, npt_i_ensemble, npt_ia_ensemble, real_time_propagation, rtp_bse_ham_gw, &
-        rtp_bse_ham_ks, rtp_bse_header_bse, rtp_bse_header_ipa, rtp_bse_header_rpa, &
-        rtp_bse_header_tdhf, rtp_bse_screening_alpha, rtp_bse_screening_bare, &
-        rtp_bse_screening_none, rtp_bse_screening_screened, rtp_method_bse, &
-        rtp_method_bse_linearized, vdw_nl_LMKLL, xc_funct_b3lyp, xc_funct_beefvdw, xc_funct_blyp, &
-        xc_funct_bp, xc_funct_hcth120, xc_funct_no_shortcut, xc_funct_olyp, xc_funct_pade, &
-        xc_funct_pbe, xc_funct_pbe0, xc_funct_tpss, xc_funct_xwpbe, xc_none, xc_vdw_fun_nonloc
+        cohsex_off, do_qs, do_region_global, do_thermo_al, do_thermo_csvr, do_thermo_gle, &
+        do_thermo_nose, do_thermo_same_as_part, gaussian_env, mimic_run, negf_run, npt_f_ensemble, &
+        npt_i_ensemble, npt_ia_ensemble, real_time_propagation, rtp_bse_ham_gw, rtp_bse_ham_ks, &
+        rtp_bse_header_bse, rtp_bse_header_ipa, rtp_bse_header_rpa, rtp_bse_header_tdhf, &
+        rtp_bse_screening_alpha, rtp_bse_screening_bare, rtp_bse_screening_none, &
+        rtp_bse_screening_screened, rtp_method_bse, rtp_method_bse_linearized, vdw_nl_LMKLL, &
+        xc_funct_b3lyp, xc_funct_beefvdw, xc_funct_blyp, xc_funct_bp, xc_funct_hcth120, &
+        xc_funct_no_shortcut, xc_funct_olyp, xc_funct_pade, xc_funct_pbe, xc_funct_pbe0, &
+        xc_funct_tpss, xc_funct_xwpbe, xc_none, xc_vdw_fun_nonloc
    USE input_keyword_types,             ONLY: keyword_type
    USE input_parsing,                   ONLY: section_vals_parse
    USE input_section_types,             ONLY: &
@@ -278,7 +278,7 @@ CONTAINS
       !   1. Refuse RT-BSE outside RT_PROPAGATION; full RT-BSE: refuse TDA, an open shell, a non-default KERNEL
       !   2. Linearized: refuse a run without GW or with STEP_START_VAL /= 0
       !   3. Linearized: refuse VELOCITY_GAUGE and a magnetic kick; require the kick or a DFT%EFIELD, not both
-      !   4. Linearized: refuse an EFIELD envelope other than GAUSSIAN or CUSTOM, and a SIGMA <= 0
+      !   4. Linearized: refuse a GAUSSIAN EFIELD of SIGMA <= 0
       !   5. Refuse the first-peak shift for an open shell
       !   6. Linearized: refuse a periodic cell
       !   7. Linearized: refuse RTBSE_HAMILTONIAN and the KERNEL inputs that do not run
@@ -388,23 +388,15 @@ CONTAINS
       IF (.NOT. (kick .OR. efield)) THEN
          CALL cp_abort(__LOCATION__, &
                        "Linearized RT-BSE needs the delta kick or a DFT%EFIELD: set "// &
-                       "DFT%REAL_TIME_PROPAGATION%APPLY_DELTA_PULSE T or add a DFT%EFIELD section with ENVELOP "// &
-                       "GAUSSIAN or CUSTOM")
+                       "DFT%REAL_TIME_PROPAGATION%APPLY_DELTA_PULSE T or add a DFT%EFIELD section")
       END IF
 
-      ! 4. Linearized: refuse an EFIELD envelope other than GAUSSIAN or CUSTOM, and a SIGMA <= 0
-      ! CONSTANT and RAMP count their windows in MD steps, which AUTO_TIMESTEP rescales and the RK4 stage
-      ! times fall between; SIGMA divides t - T0, and its default -1 is no width the input chose
+      ! 4. Linearized: refuse a GAUSSIAN EFIELD of SIGMA <= 0
+      ! SIGMA divides t - T0, and its default -1 is no width the input chose
       IF (efield) THEN
          CALL section_vals_get(efield_sec, n_repetition=n_fields)
          DO i_field = 1, n_fields
             CALL section_vals_val_get(efield_sec, "ENVELOP", i_rep_section=i_field, i_val=envelop_id)
-            IF (envelop_id /= gaussian_env .AND. envelop_id /= custom_env) THEN
-               CALL cp_abort(__LOCATION__, &
-                             "Linearized RT-BSE takes a DFT%EFIELD with ENVELOP GAUSSIAN or CUSTOM only, since "// &
-                             "CONSTANT and RAMP switch the field at MD steps: set ENVELOP GAUSSIAN or CUSTOM in "// &
-                             "every DFT%EFIELD section; ENVELOP defaults to CONSTANT")
-            END IF
             IF (envelop_id /= gaussian_env) CYCLE
             gaussian_sec => section_vals_get_subs_vals(efield_sec, "GAUSSIAN_ENV", i_rep_section=i_field)
             CALL section_vals_val_get(gaussian_sec, "SIGMA", r_val=sigma)

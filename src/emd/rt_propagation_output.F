@@ -264,7 +264,7 @@ CONTAINS
             IF (dft_control%rtp_control%save_local_moments) THEN
                ! Save the field value
                IF (dft_control%apply_efield_field) THEN
-                  CALL make_field(dft_control, field, qs_env%sim_step, qs_env%sim_time)
+                  CALL make_field(dft_control, field, qs_env%sim_time)
                   rtp%fields(:, rtp%istep + rtp%i_start + 1) = CMPLX(field(:), 0.0, KIND=dp)
                END IF
                IF (.NOT. dft_control%rtp_control%fixed_ions) THEN
@@ -1070,7 +1070,7 @@ CONTAINS
 
          field = 0.0_dp
          IF (dft_control%apply_efield_field) THEN
-            CALL make_field(dft_control, field, qs_env%sim_step, qs_env%sim_time)
+            CALL make_field(dft_control, field, qs_env%sim_time)
             WRITE (UNIT=unit_nr, FMT="(I10,F16.6,3(F16.8,1X))") qs_env%sim_step, qs_env%sim_time*femtoseconds, &
                field(1), field(2), field(3)
 !            DO i=1,3

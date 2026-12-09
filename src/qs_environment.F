@@ -42,9 +42,9 @@ MODULE qs_environment
                                               semi_empirical_control_type,&
                                               xtb_control_type
    USE cp_control_utils,                ONLY: &
-        read_ddapc_section, read_dft_control, read_mgrid_section, read_qs_section, &
-        read_rixs_control, read_tddfpt2_control, write_admm_control, write_dft_control, &
-        write_qs_control
+        efield_windows_to_time, read_ddapc_section, read_dft_control, read_mgrid_section, &
+        read_qs_section, read_rixs_control, read_tddfpt2_control, write_admm_control, &
+        write_dft_control, write_qs_control
    USE cp_ddapc_types,                  ONLY: cp_ddapc_ewald_create
    USE cp_log_handling,                 ONLY: cp_get_default_logger,&
                                               cp_logger_get_default_io_unit,&
@@ -386,6 +386,7 @@ CONTAINS
          do_wfc_low_scaling_kpoints, do_xtb_tblite, final_kpoint_reinit, is_identical, is_semi, &
          kpoint_explicit, kpoint_verbose, mp2_present, my_qmmm, ot_energies, owned_kpoints, &
          qmmm_decoupl, same_except_frac, use_real_wfn, use_ref_cell
+      REAL(KIND=dp)                                      :: md_timestep
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: rtmat
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cell_type), POINTER                           :: my_cell, my_cell_ref
@@ -609,6 +610,15 @@ CONTAINS
                           subsys_section, silent=silent, multip=multip, charge=charge)
 
       CALL get_qs_env(qs_env, dft_control=dft_control)
+      ! the callers without a root section (EHT guess, Gamma to k-points) stay at sim_time 0, where
+      ! whether a window holds t = 0 does not depend on the time step, so 1 a.u. stands in for it
+      md_timestep = 1.0_dp
+      IF (PRESENT(root_section)) THEN
+         IF (ASSOCIATED(root_section)) THEN
+            CALL section_vals_val_get(root_section, "MOTION%MD%TIMESTEP", r_val=md_timestep)
+         END IF
+      END IF
+      CALL efield_windows_to_time(dft_control, md_timestep)
       IF (owned_kpoints) THEN
          do_dftb_scc_high_l = .FALSE.
          IF (method_id == do_method_dftb .AND. do_dftb_scc) THEN

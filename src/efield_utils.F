@@ -107,7 +107,7 @@ CONTAINS
 
       CALL build_local_moment_matrix(qs_env, moments, 1)
 
-      CALL make_field(dft_control, field, qs_env%sim_step, qs_env%sim_time)
+      CALL make_field(dft_control, field, qs_env%sim_time)
 
       DO i = 1, 3
          DO image = 1, dft_control%nimages
@@ -142,17 +142,15 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief computes the amplitude of the efield within a given envelop
-!> \param dft_control ...
-!> \param field ...
-!> \param sim_step ...
-!> \param sim_time ...
+!> \param dft_control the DFT control, with the EFIELD sections and their windows in time
+!> \param field the field E(t) summed over the EFIELD sections [a.u.]
+!> \param sim_time time at which the field is evaluated [a.u.]
 !> \author Florian Schiffmann (02.09)
 ! **************************************************************************************************
 
-   SUBROUTINE make_field(dft_control, field, sim_step, sim_time)
+   SUBROUTINE make_field(dft_control, field, sim_time)
       TYPE(dft_control_type), INTENT(IN)                 :: dft_control
       REAL(dp), INTENT(OUT)                              :: field(3)
-      INTEGER, INTENT(IN)                                :: sim_step
       REAL(KIND=dp), INTENT(IN)                          :: sim_time
 
       INTEGER                                            :: i, lower, nfield, upper
@@ -161,6 +159,8 @@ CONTAINS
       TYPE(efield_type), POINTER                         :: efield
 
       field = 0._dp
+      ! a moment trace without EFIELD reaches here through recalculate_fields
+      IF (.NOT. ASSOCIATED(dft_control%efield_fields)) RETURN
       nfield = SIZE(dft_control%efield_fields)
       DO i = 1, nfield
          efield => dft_control%efield_fields(i)%efield
@@ -178,22 +178,43 @@ CONTAINS
 
          SELECT CASE (efield%envelop_id)
          CASE (constant_env)
-            IF (sim_step >= efield%envelop_i_vars(1) .AND. &
-                (sim_step <= efield%envelop_i_vars(2) .OR. efield%envelop_i_vars(2) < 0)) THEN
+            ! the window holds times of the input time step; window_tol absorbs an accumulated time
+            IF (sim_time >= efield%envelop_r_vars(1) - efield%window_tol .AND. &
+                (sim_time <= efield%envelop_r_vars(2) + efield%window_tol .OR. &
+                 efield%envelop_r_vars(2) < 0.0_dp)) THEN
                field = field + E_0*COS(sim_time*nu*twopi + &
                                        efield%phase_offset*pi)*pol(:)
             END IF
          CASE (ramp_env)
             ! the plateau; the ramps and the off times below override it
+            ! the edge lengths compare the input steps, exact where the times are rounded
             strength = E_0
-            IF (sim_step >= efield%envelop_i_vars(1) .AND. sim_step <= efield%envelop_i_vars(2)) THEN
-               strength = E_0*(sim_step - efield%envelop_i_vars(1))/(efield%envelop_i_vars(2) - efield%envelop_i_vars(1))
+            IF (efield%envelop_i_vars(2) > efield%envelop_i_vars(1) .AND. &
+                sim_time >= efield%envelop_r_vars(1) .AND. sim_time <= efield%envelop_r_vars(2)) THEN
+               strength = E_0*(sim_time - efield%envelop_r_vars(1))/(efield%envelop_r_vars(2) - efield%envelop_r_vars(1))
             END IF
-            IF (sim_step >= efield%envelop_i_vars(3) .AND. sim_step <= efield%envelop_i_vars(4)) THEN
-               strength = E_0*(efield%envelop_i_vars(4) - sim_step)/(efield%envelop_i_vars(4) - efield%envelop_i_vars(3))
+            IF (efield%envelop_i_vars(4) > efield%envelop_i_vars(3) .AND. &
+                sim_time >= efield%envelop_r_vars(3) .AND. sim_time <= efield%envelop_r_vars(4)) THEN
+               strength = E_0*(efield%envelop_r_vars(4) - sim_time)/(efield%envelop_r_vars(4) - efield%envelop_r_vars(3))
             END IF
-            IF (sim_step > efield%envelop_i_vars(4) .AND. efield%envelop_i_vars(4) > 0) strength = 0.0_dp
-            IF (sim_step <= efield%envelop_i_vars(1)) strength = 0.0_dp
+            ! off after the out edge; within window_tol, a negative-length out edge stays on through its
+            ! step and a zero-length one is off from its step
+            IF (efield%envelop_i_vars(4) > 0) THEN
+               IF (efield%envelop_i_vars(4) > efield%envelop_i_vars(3)) THEN
+                  IF (sim_time > efield%envelop_r_vars(4)) strength = 0.0_dp
+               ELSE IF (efield%envelop_i_vars(4) == efield%envelop_i_vars(3)) THEN
+                  IF (sim_time >= efield%envelop_r_vars(4) - efield%window_tol) strength = 0.0_dp
+               ELSE
+                  IF (sim_time > efield%envelop_r_vars(4) + efield%window_tol) strength = 0.0_dp
+               END IF
+            END IF
+            ! off up to the in edge, and through its step within window_tol when that edge has no
+            ! positive length
+            IF (efield%envelop_i_vars(2) > efield%envelop_i_vars(1)) THEN
+               IF (sim_time <= efield%envelop_r_vars(1)) strength = 0.0_dp
+            ELSE
+               IF (sim_time <= efield%envelop_r_vars(1) + efield%window_tol) strength = 0.0_dp
+            END IF
             field = field + strength*COS(sim_time*nu*twopi + &
                                          efield%phase_offset*pi)*pol(:)
          CASE (gaussian_env)
@@ -263,7 +284,7 @@ CONTAINS
                          cell=cell)
          efield_ener = 0.0_dp
          nkind = SIZE(atomic_kind_set)
-         CALL make_field(dft_control, field, qs_env%sim_step, qs_env%sim_time)
+         CALL make_field(dft_control, field, qs_env%sim_time)
 
          DO ikind = 1, SIZE(atomic_kind_set)
             CALL get_atomic_kind(atomic_kind_set(ikind), atom_list=list, natom=natom)
