@@ -71,7 +71,7 @@ MODULE sbe_types
       REAL(KIND=dp), DIMENSION(:, :, :, :), ALLOCATABLE  :: overlap_rs, &
                                                             ham_zero_rs, &! d 1 : spins, d 2 : rows, d 3 : cols, d 4 : images
                                                             moments_rs
-      ! images where the rs array above has a nonzero element, the only ones rs_to_kp sums
+      ! Per array above (same suffix), the images with a nonzero element; SBE sums only these in rs_to_kp
       INTEGER, DIMENSION(:), ALLOCATABLE                 :: nonzero_img_overlap, &
                                                             nonzero_img_ham_zero, &
                                                             nonzero_img_moments
@@ -231,7 +231,8 @@ CONTAINS
       ALLOCATE (sbe_env%overlap_rs(1, sbe_env%n_ao, sbe_env%n_ao, sbe_env%n_images), source=0.0_dp)
       ALLOCATE (sbe_env%ham_zero_rs(sbe_env%n_spin, sbe_env%n_ao, sbe_env%n_ao, sbe_env%n_images), source=0.0_dp)
       ALLOCATE (sbe_env%moments_rs(3, sbe_env%n_ao, sbe_env%n_ao, sbe_env%n_images), source=0.0_dp)
-      ! filled in run_propagation_sbe once each array is; the moments are transformed while still zero
+      ! Empty until run_propagation_sbe lists each array once filled: the band structure transforms
+      ! moments_rs before that, and an empty list gives its zero matrix
       ALLOCATE (sbe_env%nonzero_img_overlap(0), sbe_env%nonzero_img_ham_zero(0), sbe_env%nonzero_img_moments(0))
 
       ! Allocate k-matrices
