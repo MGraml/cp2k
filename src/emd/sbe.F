@@ -534,6 +534,7 @@ CONTAINS
       ELSE
          vector_potential(:) = sbe_env%vector_potential(:)
       END IF
+      ! s = h^T A/2π, the shift of k in fractional coordinates
       sbe_env%xkp_shift(:) = MATMUL(TRANSPOSE(sbe_env%hmat), vector_potential(:))/twopi
       IF (sbe_env%grp_ready) THEN
          ! a = p·A/(p·p) for the group phases e^(i a q_g) (p·p absorbs the rounding of |p| = 1); without a field
