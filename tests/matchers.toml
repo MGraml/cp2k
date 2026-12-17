@@ -1432,11 +1432,11 @@ class   = 'GenericMatcher'
 pattern = 'Maximum timestep t* [as]:'
 column  = 5
 
-# Image groups an SBE run sums its images into, 0 when it takes no groups.
-[SBE_PATH_GROUPS]
+# Image groups an SBE run sums its image cells into, 0 when it uses none.
+[SBE_IMAGE_GROUPS]
 class   = 'GenericMatcher'
-pattern = 'SBE\| Image groups along the field, images summed'
-column  = 9
+pattern = 'SBE\| Number of image groups'
+column  = 6
 regex   = true
 
 # Re j_x of an SBE run on graphene at 0.2 fs, along the field of the strong-field decks.

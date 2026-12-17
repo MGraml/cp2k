@@ -1,36 +1,37 @@
-"h2.inp"                  = [
+"h2.inp"                         = [
   {matcher = "SBE_H2_OCC", tol = 1e-2, ref = 0.74127786E-007},
   {matcher = "SBE_H2_CURR", tol = 1e-3, ref = 0.71806270E-003}
 ]
-"graphene_kset.inp"       = [
+"graphene_kset.inp"              = [
   {matcher = "SBE_GRAPHENE_K_OCC", tol = 1e-3, ref = 0.66518344E+000},
   {matcher = "SBE_GRAPHENE_K_VAC", tol = 1e-3, ref = 0.33481656E+000}
 ]
-"graphene_mpack.inp"      = [
+"graphene_mpack.inp"             = [
   {matcher = "SBE_GRAPHENE_OCC", tol = 3e-3, ref = 0.66548590E-006},
   {matcher = "SBE_GRAPHENE_CURR", tol = 1e-3, ref = -0.26585408E-004}
 ]
-"graphene_dual.inp"       = [
+"graphene_dual.inp"              = [
   {matcher = "SBE_GRAPHENE_K_OCC", tol = 1e-3, ref = 0.66518344E+000},
   {matcher = "SBE_GRAPHENE_K_VAC", tol = 1e-3, ref = 0.33481656E+000},
   {matcher = "SBE_GRAPHENE_OCC", tol = 3e-3, ref = 0.66548590E-006}
 ]
-"graphene_strong.inp"     = [
+# SBE_IMAGE_GROUPS at tol 0.9 accepts a count near the reference, which can differ by compiler; 0 fails
+"graphene_strong.inp"            = [
   {matcher = "SBE_GRAPHENE_CURR_X", tol = 1e-3, ref = 0.32882235E+000},
   {matcher = "SBE_GRAPHENE_OCC", tol = 3e-3, ref = 0.19702683E+000},
-  {matcher = "SBE_PATH_GROUPS", tol = 0.9, ref = 29}
+  {matcher = "SBE_IMAGE_GROUPS", tol = 0.9, ref = 29}
 ]
-"graphene_strong_pr1.inp" = [
+"graphene_strong_two_fields.inp" = [
   {matcher = "SBE_GRAPHENE_CURR_X", tol = 1e-3, ref = 0.32882235E+000},
   {matcher = "SBE_GRAPHENE_OCC", tol = 3e-3, ref = 0.19702683E+000},
-  {matcher = "SBE_PATH_GROUPS", tol = 1e-10, ref = 0}
+  {matcher = "SBE_IMAGE_GROUPS", tol = 1e-10, ref = 0}
 ]
-"graphene_uks_strong.inp" = [
+"graphene_strong_uks.inp"        = [
   {matcher = "SBE_GRAPHENE_CURR_X", tol = 1e-3, ref = 0.98077608E-001},
   {matcher = "SBE_GRAPHENE_OCC_B", tol = 3e-3, ref = 0.22100849E+000},
-  {matcher = "SBE_PATH_GROUPS", tol = 0.9, ref = 29}
+  {matcher = "SBE_IMAGE_GROUPS", tol = 0.9, ref = 29}
 ]
-"graphene_nofield.inp"    = [
+"graphene_nofield.inp"           = [
   {matcher = "SBE_GRAPHENE_K_OCC", tol = 1e-10, ref = 0.0},
-  {matcher = "SBE_PATH_GROUPS", tol = 0.9, ref = 1}
+  {matcher = "SBE_IMAGE_GROUPS", tol = 0.9, ref = 1}
 ]
