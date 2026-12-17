@@ -49,11 +49,13 @@ MODULE kpoint_k_r_trafo_simple
    PRIVATE
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_k_r_trafo_simple'
-   ! Multiply-adds per rs_to_kp call (rows x columns x images summed) below which threads cost more than they save
+   ! Multiply-adds per call below which threads cost more than they save: rows x columns x images summed in
+   ! rs_to_kp, rows x columns x groups in groups_to_kp
    INTEGER(KIND=int_8), PARAMETER, PRIVATE :: min_work_threaded = 2_int_8**15
 
    PUBLIC :: replicate_rs_matrices, &
              rs_to_kp, &
+             groups_to_kp, &
              fm_gamma_to_kp, &
              fm_rs_to_kp, &
              add_kp_to_all_rs, &
@@ -359,6 +361,76 @@ CONTAINS
       !$OMP END PARALLEL
       CALL timestop(handle)
    END SUBROUTINE rs_to_kp
+
+! **************************************************************************************************
+!> \brief M_μν = Σ_g φ_g G_μν,g, a k-space matrix from partial Bloch sums G_g over groups of images,
+!>        each group turned by its phase φ_g
+!> \param grp_sums Partial Bloch sums, dim 1 : rows, dim 2 : cols, dim 3 : groups
+!> \param phases Phase of each group
+!> \param ks_complex Target complex k-space matrix
+!> \date 12.2026
+!> \author Maximilian Graml
+!> \note Threads take blocks of columns as in rs_to_kp, and one thread sums each element over the groups in
+!>       ascending order, so the result does not depend on the number of threads.
+! **************************************************************************************************
+   SUBROUTINE groups_to_kp(grp_sums, phases, ks_complex)
+      COMPLEX(KIND=dp), DIMENSION(:, :, :), INTENT(IN)   :: grp_sums
+      COMPLEX(KIND=dp), DIMENSION(:), INTENT(IN)         :: phases
+      COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(OUT)     :: ks_complex
+
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'groups_to_kp'
+
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: ks_block
+      INTEGER                                            :: block_width, first_col, handle, i_block, &
+                                                            i_col, i_grp, i_row, max_block_width, &
+                                                            n_blocks, n_col, n_grp, n_row, &
+                                                            n_threads
+
+      CALL timeset(routineN, handle)
+      ! Steps:
+      !   1. Threads from the work
+      !   2. Sums per column block
+      n_row = SIZE(ks_complex, 1)
+      n_col = SIZE(ks_complex, 2)
+      n_grp = SIZE(phases)
+
+      ! 1. Threads from the work
+      ! None inside a caller's parallel region, nor below min_work_threaded
+      IF (.NOT. omp_in_parallel() .AND. INT(n_row, int_8)*n_col*n_grp >= min_work_threaded) THEN
+         n_threads = omp_get_max_threads()
+      ELSE
+         n_threads = 1
+      END IF
+      ! MAX: an empty matrix gets width 1 and no block
+      max_block_width = MAX(1, (n_col + n_threads - 1)/n_threads)
+      n_blocks = (n_col + max_block_width - 1)/max_block_width
+
+      ! 2. Sums per column block
+      ! ks_μν = Σ_g φ_g G_μν,g, ν in the block's columns; each block writes only its own columns
+      !$OMP PARALLEL IF(n_blocks > 1) DEFAULT(NONE) &
+      !$OMP SHARED(grp_sums, phases, ks_complex, n_row, n_col, n_grp, max_block_width, n_blocks) &
+      !$OMP PRIVATE(ks_block, i_block, first_col, block_width, i_grp, i_col, i_row)
+      ALLOCATE (ks_block(n_row, max_block_width))
+      !$OMP DO SCHEDULE(STATIC)
+      DO i_block = 1, n_blocks
+         first_col = (i_block - 1)*max_block_width + 1
+         block_width = MIN(n_col, i_block*max_block_width) - first_col + 1
+         ks_block(:, 1:block_width) = CMPLX(0.0_dp, 0.0_dp, KIND=dp)
+         DO i_grp = 1, n_grp
+            DO i_col = 1, block_width
+               DO i_row = 1, n_row
+                  ks_block(i_row, i_col) = ks_block(i_row, i_col) + &
+                                           phases(i_grp)*grp_sums(i_row, first_col + i_col - 1, i_grp)
+               END DO
+            END DO
+         END DO
+         ks_complex(:, first_col:first_col + block_width - 1) = ks_block(:, 1:block_width)
+      END DO
+      !$OMP END DO
+      DEALLOCATE (ks_block)
+      !$OMP END PARALLEL
+      CALL timestop(handle)
+   END SUBROUTINE groups_to_kp
 
 ! **************************************************************************************************
 !> \brief Reconstruct a complex k-point matrix from a real Gamma matrix using one MIC phase.
