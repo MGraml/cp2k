@@ -880,7 +880,7 @@ CONTAINS
       IF (unit_nr > 0) THEN
          IF (sbe_env%grp_ready) THEN
             WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of image groups", n_grp
-            WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of images in the groups", n_list
+            WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of image cells in the groups", n_list
             WRITE (unit_nr, "(A,T71,F10.3)") " SBE| Memory for image group sums, largest rank [GiB]", &
                REAL(sum_bytes, KIND=dp)/(1024.0_dp**3)
             WRITE (unit_nr, "(A,T70,ES11.3)") " SBE| Grouping tolerance [bohr]", tol
@@ -891,7 +891,7 @@ CONTAINS
             IF (.NOT. one_line) THEN
                WRITE (unit_nr, "(A)") " SBE| Image groups not used: EFIELD POLARISATION in several directions"
             ELSE IF (.NOT. pays) THEN
-               WRITE (unit_nr, "(A)") " SBE| Image groups not used: too few images per group"
+               WRITE (unit_nr, "(A)") " SBE| Image groups not used: too few image cells per group"
             ELSE
                WRITE (unit_nr, "(A,F0.1,A)") " SBE| Image groups not used: their sums exceed ", &
                   REAL(max_group_sum_bytes, KIND=dp)/(1024.0_dp**3), " GiB per rank"

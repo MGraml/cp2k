@@ -79,14 +79,18 @@ as well as high-symmetry lines definable via
 or general listing of kpoints via general
 [KPOINTS](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.STRONG_FIELD_PROPAGATION_IN_SOLIDS.KPOINTS.KPOINT).
 
-When all [EFIELD](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD) sections point along one line $\vec p$, the
-vector potential stays on that line, $\vec A(t) = a(t)\,\vec p$, and the phase
-$\mathrm{e}^{\mathrm{i}\vec A \cdot \vec R}$ of an image cell depends only on its distance
-$\vec p \cdot \vec R$ along the field. The image cells are then grouped by that distance, and the
-sum over each group is stored once per $\vec{k}$ point, so that the matrices at $\vec{k}_t$ need one
-term per group instead of one per image cell. This is faster and changes the results only by
-rounding. The output reports the number of groups, or why the groups are not used: fields in several
-directions, too few image cells per group, or more than 1 GiB of stored sums per MPI rank.
+When all [EFIELD](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD) sections point along one direction $\hat{p}$
+(or its opposite), the vector potential stays on that line, $\vec{A}(t) = a(t)\,\hat{p}$ with
+$a(t) = \hat{p}\cdot\vec{A}(t)$, and the phase $\mathrm{e}^{\mathrm{i}\vec{A}\cdot\vec{R}}$ of an
+image cell depends only on its position $\hat{p}\cdot\vec{R}$ along the field. The same holds
+without an EFIELD section, where $\vec{A} = 0$. The image cells are then grouped by that position,
+and the sum over each group is stored once per $\vec{k}$ point, so that the matrices at $\vec{k}_t$
+need one term per group instead of one per image cell. Summing over the groups is faster than
+summing over the image cells and changes the results only by rounding. The output reports the number
+of groups, or why they are not used: EFIELD sections whose
+[POLARISATION](#CP2K_INPUT.FORCE_EVAL.DFT.EFIELD.POLARISATION) points in several directions, one of
+amplitude zero included; too few image cells per group; or more stored sums per MPI rank than the
+cap the output names.
 
 The output of the propagation is now done via time-dependent observables, namely
 
