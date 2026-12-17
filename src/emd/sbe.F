@@ -107,11 +107,13 @@ CONTAINS
       ! Read restart file if it exists, run scf otherwise
       ! Calculates and distributes the equilibrium Hamiltonian
       CALL read_restart_or_run_scf(sbe_env, qs_env)
+      CALL get_nonzero_images(sbe_env%ham_zero_rs, sbe_env%nonzero_img_ham_zero)
 
       ! Distribute the S matrix
       ! Needed here, as bandstructure already uses S^{-1}
       CALL get_qs_env(qs_env, matrix_s_kp=matrix_s_kp, kpoints=kpoints)
       CALL replicate_rs_matrices(matrix_s_kp, kpoints, sbe_env%overlap_rs, sbe_env%kpoints%cell_to_index, 1)
+      CALL get_nonzero_images(sbe_env%overlap_rs, sbe_env%nonzero_img_overlap)
 
       ! Prepare and print the equilibrium bandstructure
       ! Is relevant for cases, where the excited state k-path differs from equilibrium one
@@ -140,6 +142,9 @@ CONTAINS
          END DO
       END DO
       DEALLOCATE (moments_rs_img)
+      CALL get_nonzero_images(sbe_env%moments_rs, sbe_env%nonzero_img_moments)
+      IF (unit_nr > 0) WRITE (unit_nr, "(A,T51,3I10)") " SBE| Nonzero images of S, H0 and moments", &
+         SIZE(sbe_env%nonzero_img_overlap), SIZE(sbe_env%nonzero_img_ham_zero), SIZE(sbe_env%nonzero_img_moments)
 
       ! Initialization of the density matrix
       ! Needs KS orbitals at full kp_dist -- need to get kpoint overlap and ham_zero
@@ -528,7 +533,7 @@ CONTAINS
       ! Now, with the kpoint coordinate, calculate the matrices
       ! Start with overlap
       CALL rs_to_kp(sbe_env%overlap_rs(1, :, :, :), sbe_env%overlap_kp(:, :), &
-                    sbe_env%kpoints%index_to_cell, xkp_current)
+                    sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_overlap)
 
       ! Calculate the inverse overlap
       sbe_env%inv_overlap_kp(:, :) = sbe_env%overlap_kp(:, :)
@@ -541,7 +546,7 @@ CONTAINS
       DO j = 1, 3
          ! Moments
          CALL rs_to_kp(sbe_env%moments_rs(j, :, :, :), sbe_env%moments_kp(j, :, :), &
-                       sbe_env%kpoints%index_to_cell, xkp_current)
+                       sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_moments)
       END DO
 
       ! Continue with spin dependent operators
@@ -555,7 +560,7 @@ CONTAINS
       DO ispin = spin_low, spin_high
          ! Equilibrium Hamiltonian
          CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), sbe_env%ham_zero_kp(ispin, :, :), &
-                       sbe_env%kpoints%index_to_cell, xkp_current)
+                       sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_ham_zero)
          ! Purify the equilibrium Hamiltonian
          DO j = 1, sbe_env%n_ao
             DO k = 1, sbe_env%n_ao
@@ -659,4 +664,24 @@ CONTAINS
          END DO
       END DO
    END SUBROUTINE calculate_local_bandstructure
+
+! **************************************************************************************************
+!> \brief Images where a real-space array has a nonzero element, for any value of its first index
+!> \param array_rs Real-space array, dim 1 : spin or direction, dim 2 : rows, dim 3 : cols, dim 4 : images
+!> \param images Indices of those images, ascending
+! **************************************************************************************************
+   SUBROUTINE get_nonzero_images(array_rs, images)
+      REAL(KIND=dp), DIMENSION(:, :, :, :), INTENT(IN)   :: array_rs
+      INTEGER, ALLOCATABLE, DIMENSION(:), INTENT(OUT)    :: images
+
+      INTEGER                                            :: i_img
+      LOGICAL, DIMENSION(SIZE(array_rs, 4))              :: is_nonzero
+
+      ! exact test, so the sum over these images equals the sum over all
+      DO i_img = 1, SIZE(array_rs, 4)
+         is_nonzero(i_img) = ANY(array_rs(:, :, :, i_img) /= 0.0_dp)
+      END DO
+      ALLOCATE (images(COUNT(is_nonzero)))
+      images(:) = PACK([(i_img, i_img=1, SIZE(array_rs, 4))], is_nonzero)
+   END SUBROUTINE get_nonzero_images
 END MODULE sbe

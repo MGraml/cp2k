@@ -243,12 +243,13 @@ CONTAINS
 !> \param xkp Single kpoint where the transformation is evalued at
 !> \param deriv_direction Derivative direction - indicates along which cartesian direction to take the derivative
 !> \param hmat Cell size matrix, required for the derivative
+!> \param img_list Images to sum, all when absent; an empty list gives a zero matrix
 !> \date 11.2025
 !> \author Stepan Marek
 !> \note One OpenMP region per call, over blocks of columns, one block per thread; a single block
-!>       inside a parallel region or when rows x columns x images is below min_work_threaded.
+!>       inside a parallel region or when rows x columns x images summed is below min_work_threaded.
 ! **************************************************************************************************
-   SUBROUTINE rs_to_kp(rs_real, ks_complex, index_to_cell, xkp, deriv_direction, hmat)
+   SUBROUTINE rs_to_kp(rs_real, ks_complex, index_to_cell, xkp, deriv_direction, hmat, img_list)
       REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: rs_real
       COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(OUT)     :: ks_complex
       INTEGER, DIMENSION(:, :), POINTER                  :: index_to_cell
@@ -256,6 +257,7 @@ CONTAINS
       INTEGER, INTENT(IN), OPTIONAL                      :: deriv_direction
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(IN), &
          OPTIONAL                                        :: hmat
+      INTEGER, DIMENSION(:), INTENT(IN), OPTIONAL        :: img_list
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'rs_to_kp'
       INTEGER(KIND=int_8), PARAMETER :: min_work_threaded = 2_int_8**15
@@ -265,6 +267,7 @@ CONTAINS
                                                             i_col, i_img, i_row, n_blocks, n_col, &
                                                             n_cols_block, n_images, n_row, &
                                                             n_threads
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: images
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: phase_im, phase_re
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: ks_block_im, ks_block_re
       REAL(KIND=dp), DIMENSION(3)                        :: cell_vector
@@ -275,15 +278,23 @@ CONTAINS
       END IF
       n_row = SIZE(ks_complex, 1)
       n_col = SIZE(ks_complex, 2)
-      n_images = SIZE(rs_real, 3)
+      IF (PRESENT(img_list)) THEN
+         n_images = SIZE(img_list)
+         ALLOCATE (images(n_images))
+         images(:) = img_list(:)
+      ELSE
+         n_images = SIZE(rs_real, 3)
+         ALLOCATE (images(n_images))
+         images(:) = [(i_img, i_img=1, n_images)]
+      END IF
 
       ! phase e^(2 pi i k.R) of each image, times i R(direction) for the derivative
       ALLOCATE (phase_re(n_images), phase_im(n_images))
       DO i_img = 1, n_images
-         phase = CMPLX(COS(twopi*SUM(xkp(:)*index_to_cell(:, i_img))), &
-                       SIN(twopi*SUM(xkp(:)*index_to_cell(:, i_img))), KIND=dp)
+         phase = CMPLX(COS(twopi*SUM(xkp(:)*index_to_cell(:, images(i_img)))), &
+                       SIN(twopi*SUM(xkp(:)*index_to_cell(:, images(i_img)))), KIND=dp)
          IF (PRESENT(deriv_direction)) THEN
-            cell_vector = MATMUL(hmat, index_to_cell(1:3, i_img))
+            cell_vector = MATMUL(hmat, index_to_cell(1:3, images(i_img)))
             phase = CMPLX(0.0_dp, cell_vector(deriv_direction), KIND=dp)*phase
          END IF
          phase_re(i_img) = REAL(phase, KIND=dp)
@@ -301,7 +312,7 @@ CONTAINS
 
       ! each block sums all images into private real and imaginary parts, then writes its columns
       !$OMP PARALLEL IF(n_blocks > 1) DEFAULT(NONE) &
-      !$OMP SHARED(rs_real, ks_complex, phase_re, phase_im, n_row, n_col, n_images, n_cols_block, n_blocks) &
+      !$OMP SHARED(rs_real, ks_complex, images, phase_re, phase_im, n_row, n_col, n_images, n_cols_block, n_blocks) &
       !$OMP PRIVATE(ks_block_re, ks_block_im, i_block, first_col, block_width, i_img, i_col, i_row)
       ALLOCATE (ks_block_re(n_row, n_cols_block), ks_block_im(n_row, n_cols_block))
       !$OMP DO SCHEDULE(STATIC)
@@ -314,9 +325,9 @@ CONTAINS
             DO i_col = 1, block_width
                DO i_row = 1, n_row
                   ks_block_re(i_row, i_col) = ks_block_re(i_row, i_col) + &
-                                              phase_re(i_img)*rs_real(i_row, first_col + i_col - 1, i_img)
+                                              phase_re(i_img)*rs_real(i_row, first_col + i_col - 1, images(i_img))
                   ks_block_im(i_row, i_col) = ks_block_im(i_row, i_col) + &
-                                              phase_im(i_img)*rs_real(i_row, first_col + i_col - 1, i_img)
+                                              phase_im(i_img)*rs_real(i_row, first_col + i_col - 1, images(i_img))
                END DO
             END DO
          END DO

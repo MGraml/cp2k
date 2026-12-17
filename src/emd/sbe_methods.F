@@ -208,7 +208,7 @@ CONTAINS
       DO k = 1, 3
          ! Get the k-derivative of the Hamiltonian, store it in the densmat workspace
          CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), sbe_env%densmat_work(1, :, :), &
-                       sbe_env%kpoints%index_to_cell, xkp, k, sbe_env%hmat)
+                       sbe_env%kpoints%index_to_cell, xkp, k, sbe_env%hmat, img_list=sbe_env%nonzero_img_ham_zero)
 
          ! Hamiltonian, inverted overlap and dipoles should be ready from the propagation
          ! H * S^{-1} = densmat_work(3)
