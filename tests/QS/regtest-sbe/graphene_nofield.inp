@@ -8,8 +8,6 @@
   &MD
     STEPS 100
     TIMESTEP [fs] 0.002
-    ! Reach 600 fs, i.e. 3 T0
-    ! STEPS 30000
   &END MD
 &END MOTION
 
@@ -17,7 +15,8 @@
   &DFT
     BASIS_SET_FILE_NAME BASIS_MOLOPT
     POTENTIAL_FILE_NAME GTH_POTENTIALS
-    ! No field: the propagation runs with A = 0 and the occupations stay as they start
+    ! No field: all image cells form one group at q = 0, and since rho(0) takes the same path the
+    ! occupations stay as they start
     &KPOINTS
       SCHEME MONKHORST-PACK 8 8 1
       VERBOSE
@@ -37,9 +36,6 @@
     &END QS
     &REAL_TIME_PROPAGATION
       &PRINT
-        ! &OCCUPATIONS_MO
-        !   FILENAME __STD_OUT__
-        ! &END OCCUPATIONS_MO
         &OCCUPATIONS_KP
           FILENAME __STD_OUT__
         &END OCCUPATIONS_KP
