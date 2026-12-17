@@ -63,6 +63,12 @@ MODULE sbe
    PRIVATE
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'sbe'
+   ! Image groups pay from this many images per group on: a group term costs about two image terms, so at
+   ! four images per group the groups halve the work
+   INTEGER, PARAMETER, PRIVATE :: min_images_per_group = 4
+   ! Bytes of stored group sums per rank: they come on top of the replicated real-space arrays, so above the
+   ! cap a run that fits with image sums could run out of memory
+   INTEGER(KIND=int_8), PARAMETER, PRIVATE :: max_group_sum_bytes = 2_int_8**30
 
    PUBLIC :: run_propagation_sbe
 
@@ -727,14 +733,14 @@ CONTAINS
       images(:) = PACK([(i_img, i_img=1, SIZE(array_rs, 4))], is_nonzero)
    END SUBROUTINE get_nonzero_images
 ! **************************************************************************************************
-!> \brief Unit vector p of the line along which all electric fields point, if they share one
+!> \brief Finds the unit vector p along which all EFIELD sections point, if they share one direction
 !> \param sbe_env SBE environment
-!> \param direction p, by make_field's rule for each EFIELD section; zero without a field
+!> \param direction p, the first EFIELD section's POLARISATION normalised by make_field's rule; zero without a field
 !> \param one_line Whether every EFIELD section, one of amplitude zero included, points along p or -p
 !> \date 12.2026
 !> \author Maximilian Graml
 !> \note A(t) starts at zero and is built only from make_field's fields (propagate_field and the RK4 stages of
-!>       propagate_density_at_kp), so with one_line it stays on the line of p up to rounding; a new source of A
+!>       propagate_density_at_kp), so with one_line it stays along p up to rounding; a new source of A
 !>       has to enter this test.
 ! **************************************************************************************************
    SUBROUTINE get_field_direction(sbe_env, direction, one_line)
@@ -751,9 +757,12 @@ CONTAINS
       IF (.NOT. sbe_env%dft_control%apply_efield_field) RETURN
       DO i_field = 1, SIZE(sbe_env%dft_control%efield_fields)
          polarisation(:) = sbe_env%dft_control%efield_fields(i_field)%efield%polarisation(1:3)
-         ! make_field's rule: a zero polarisation means (1, 1, 1)/3
-         IF (DOT_PRODUCT(polarisation, polarisation) == 0.0_dp) polarisation(:) = 1.0_dp/3.0_dp
-         polarisation(:) = polarisation(:)/NORM2(polarisation)
+         ! make_field's rule: a zero polarisation means (1, 1, 1)/3, here as its unit vector
+         IF (DOT_PRODUCT(polarisation, polarisation) == 0.0_dp) THEN
+            polarisation(:) = 1.0_dp/SQRT(3.0_dp)
+         ELSE
+            polarisation(:) = polarisation(:)/NORM2(polarisation)
+         END IF
          ! 64 eps: parallel or antiparallel up to the rounding of two normalised vectors
          IF (i_field == 1) THEN
             direction(:) = polarisation(:)
@@ -764,9 +773,9 @@ CONTAINS
    END SUBROUTINE get_field_direction
 
 ! **************************************************************************************************
-!> \brief Groups the images by their distance q_R = p·R along the field line and stores, per local k-point,
-!>        the partial Bloch sums G_g(k) = Σ_{R∈g} e^(2πi k·n_R) X(R) of each group g, X = S, d_α, H0, ∂H0/∂k_α;
-!>        X(k + s) = Σ_g e^(i a q_g) G_g(k) then holds for a shift s along p, A = a p
+!> \brief Groups the images by their position q_R = p·R along the field direction p and, when the groups are
+!>        used, stores their partial Bloch sums G_g(k), so that X(k + h^T A/2π) = Σ_g e^(i a q_g) G_g(k) for
+!>        A = a p, k in fractional coordinates
 !> \param sbe_env SBE environment; grp_ready is set when the image groups are used
 !> \param unit_nr Output unit, positive on the rank that prints
 !> \date 12.2026
@@ -779,149 +788,171 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'build_image_groups'
 
-      INTEGER                                            :: first_img, handle, i_dir, i_grp, i_img, &
-                                                            ikp, ikp_local, ispin, last_img, &
-                                                            max_local_nkp, n_ao, n_grp, n_img
+      INTEGER                                            :: handle, i_grp, i_img, i_list, &
+                                                            max_local_nkp, n_grp, n_list
       INTEGER(KIND=int_8)                                :: sum_bytes
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: group_start, order, union
-      LOGICAL                                            :: one_line
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: grp_first, images, order
+      LOGICAL                                            :: fits, one_line, pays
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: in_union
-      REAL(KIND=dp)                                      :: max_cell, max_spread, min_gap, tol
+      REAL(KIND=dp)                                      :: max_half_width, max_r_norm, min_gap, tol
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: q
       REAL(KIND=dp), DIMENSION(3)                        :: cell_vector
 
       CALL timeset(routineN, handle)
       ! Steps:
-      !   1. Direction p of the field line
-      !   2. Distances q_R of the listed images along p, sorted and split into groups
+      !   1. Field direction p
+      !   2. Positions q_R of the listed images along p, sorted and split into groups
       !   3. Whether the groups pay and fit
-      !   4. Partial Bloch sums per local k-point, group and matrix
+      !   4. Group data and partial Bloch sums
       !   5. Output
-      n_ao = sbe_env%n_ao
 
-      ! 1. Direction p of the field line
+      ! 1. Field direction p
       CALL get_field_direction(sbe_env, sbe_env%grp_direction, one_line)
 
-      ! 2. Distances q_R of the listed images along p, sorted and split into groups
+      ! 2. Positions q_R of the listed images along p, sorted and split into groups
       ! Union of the three image lists
       ALLOCATE (in_union(sbe_env%n_images))
       in_union(:) = .FALSE.
       in_union(sbe_env%nonzero_img_overlap) = .TRUE.
       in_union(sbe_env%nonzero_img_ham_zero) = .TRUE.
       in_union(sbe_env%nonzero_img_moments) = .TRUE.
-      n_img = COUNT(in_union)
-      ALLOCATE (union(n_img), q(n_img), order(n_img), group_start(n_img + 1))
-      union(:) = PACK([(i_img, i_img=1, sbe_env%n_images)], in_union)
-      max_cell = 1.0_dp
-      DO i_img = 1, n_img
+      n_list = COUNT(in_union)
+      ALLOCATE (images(n_list), q(n_list), order(n_list), grp_first(n_list + 1))
+      images(:) = PACK([(i_img, i_img=1, sbe_env%n_images)], in_union)
+      ! Floor of 1 bohr: with only R = 0 listed, the tolerance below stays a positive length
+      max_r_norm = 1.0_dp
+      DO i_list = 1, n_list
          ! R = hmat n_R, q_R = p·R
-         cell_vector(:) = MATMUL(sbe_env%hmat, REAL(sbe_env%kpoints%index_to_cell(1:3, union(i_img)), KIND=dp))
-         q(i_img) = DOT_PRODUCT(sbe_env%grp_direction, cell_vector)
-         max_cell = MAX(max_cell, NORM2(cell_vector))
+         cell_vector(:) = MATMUL(sbe_env%hmat, REAL(sbe_env%kpoints%index_to_cell(1:3, images(i_list)), KIND=dp))
+         q(i_list) = DOT_PRODUCT(sbe_env%grp_direction, cell_vector)
+         max_r_norm = MAX(max_r_norm, NORM2(cell_vector))
       END DO
-      CALL sort(q, n_img, order)
+      CALL sort(q, n_list, order)
       ! 64 eps max(1, max |R|): the rounding of q_R grows with |R|; a tolerance too tight only splits equal q
       ! into more groups (slower, still exact), one too loose would merge different q
-      tol = 64.0_dp*EPSILON(1.0_dp)*max_cell
+      tol = 64.0_dp*EPSILON(1.0_dp)*max_r_norm
       ! A group ends where q exceeds the group's first q by more than tol, so no group is wider than tol
       n_grp = 0
-      DO i_img = 1, n_img
+      DO i_list = 1, n_list
          IF (n_grp == 0) THEN
             n_grp = 1
-            group_start(1) = 1
-         ELSE IF (q(i_img) - q(group_start(n_grp)) > tol) THEN
+            grp_first(1) = 1
+         ELSE IF (q(i_list) - q(grp_first(n_grp)) > tol) THEN
             n_grp = n_grp + 1
-            group_start(n_grp) = i_img
+            grp_first(n_grp) = i_list
          END IF
       END DO
-      group_start(n_grp + 1) = n_img + 1
-      max_spread = 0.0_dp
-      min_gap = 0.0_dp
+      grp_first(n_grp + 1) = n_list + 1
+      max_half_width = 0.0_dp
       DO i_grp = 1, n_grp
-         max_spread = MAX(max_spread, 0.5_dp*(q(group_start(i_grp + 1) - 1) - q(group_start(i_grp))))
-         IF (i_grp > 1) THEN
-            IF (i_grp == 2) min_gap = q(group_start(2)) - q(group_start(2) - 1)
-            min_gap = MIN(min_gap, q(group_start(i_grp)) - q(group_start(i_grp) - 1))
-         END IF
+         max_half_width = MAX(max_half_width, 0.5_dp*(q(grp_first(i_grp + 1) - 1) - q(grp_first(i_grp))))
+      END DO
+      min_gap = HUGE(1.0_dp)
+      DO i_grp = 2, n_grp
+         min_gap = MIN(min_gap, q(grp_first(i_grp)) - q(grp_first(i_grp) - 1))
       END DO
 
       ! 3. Whether the groups pay and fit
       max_local_nkp = MAXVAL(sbe_env%kpoints%kp_dist(2, :) - sbe_env%kpoints%kp_dist(1, :) + 1)
       ! 16 bytes per element; S, d_x,y,z and per spin H0 and ∂H0/∂k_x,y,z
-      sum_bytes = 16_int_8*INT(n_ao, int_8)**2*n_grp*(4 + 4*sbe_env%n_spin)*max_local_nkp
-      ! 4 n_grp <= n_img: a group term costs about two image terms, so the groups gain at least about 2x;
-      ! 2^30 bytes per rank: a cap on top of the replicated real-space arrays
-      sbe_env%grp_ready = one_line .AND. 4*n_grp <= n_img .AND. sum_bytes <= 2_int_8**30
+      sum_bytes = 16_int_8*INT(sbe_env%n_ao, int_8)**2*n_grp*(4 + 4*sbe_env%n_spin)*max_local_nkp
+      pays = min_images_per_group*n_grp <= n_list
+      fits = sum_bytes <= max_group_sum_bytes
+      sbe_env%grp_ready = one_line .AND. pays .AND. fits
 
-      ! 4. Partial Bloch sums per local k-point, group and matrix
+      ! 4. Group data and partial Bloch sums
       IF (sbe_env%grp_ready) THEN
          DEALLOCATE (sbe_env%grp_images, sbe_env%grp_first, sbe_env%grp_q, sbe_env%grp_phases)
-         ALLOCATE (sbe_env%grp_images(n_img), sbe_env%grp_first(n_grp + 1), sbe_env%grp_q(n_grp), &
+         ALLOCATE (sbe_env%grp_images(n_list), sbe_env%grp_first(n_grp + 1), sbe_env%grp_q(n_grp), &
                    sbe_env%grp_phases(n_grp))
-         sbe_env%grp_images(:) = union(order)
-         sbe_env%grp_first(:) = group_start(1:n_grp + 1)
+         sbe_env%grp_images(:) = images(order)
+         sbe_env%grp_first(:) = grp_first(1:n_grp + 1)
          DO i_grp = 1, n_grp
-            ! q_g at the middle of the group
-            sbe_env%grp_q(i_grp) = 0.5_dp*(q(group_start(i_grp)) + q(group_start(i_grp + 1) - 1))
+            ! q_g at the middle of the group, so no image's q_R lies further from it than half the group's width
+            sbe_env%grp_q(i_grp) = 0.5_dp*(q(grp_first(i_grp)) + q(grp_first(i_grp + 1) - 1))
          END DO
-         sbe_env%grp_phases(:) = CMPLX(1.0_dp, 0.0_dp, KIND=dp)
-         DEALLOCATE (sbe_env%overlap_grp, sbe_env%moments_grp, sbe_env%ham_zero_grp, sbe_env%ham_zero_dk_grp)
-         ALLOCATE (sbe_env%overlap_grp(n_ao, n_ao, n_grp, sbe_env%local_nkp), &
-                   sbe_env%moments_grp(n_ao, n_ao, n_grp, 3, sbe_env%local_nkp), &
-                   sbe_env%ham_zero_grp(n_ao, n_ao, n_grp, sbe_env%n_spin, sbe_env%local_nkp), &
-                   sbe_env%ham_zero_dk_grp(n_ao, n_ao, n_grp, 3, sbe_env%n_spin, sbe_env%local_nkp))
-         DO ikp = sbe_env%kpoints%kp_dist(1, sbe_env%mepos), sbe_env%kpoints%kp_dist(2, sbe_env%mepos)
-            ikp_local = ikp - sbe_env%kpoints%kp_dist(1, sbe_env%mepos) + 1
-            DO i_grp = 1, n_grp
-               first_img = sbe_env%grp_first(i_grp)
-               last_img = sbe_env%grp_first(i_grp + 1) - 1
-               ! G_g(k) = Σ_{R∈g} e^(2πi k·n_R) X(R) at the unshifted k
-               CALL rs_to_kp(sbe_env%overlap_rs(1, :, :, :), sbe_env%overlap_grp(:, :, i_grp, ikp_local), &
-                             sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
-                             img_list=sbe_env%grp_images(first_img:last_img))
-               DO i_dir = 1, 3
-                  CALL rs_to_kp(sbe_env%moments_rs(i_dir, :, :, :), sbe_env%moments_grp(:, :, i_grp, i_dir, ikp_local), &
-                                sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
-                                img_list=sbe_env%grp_images(first_img:last_img))
-               END DO
-               DO ispin = 1, sbe_env%n_spin
-                  CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), &
-                                sbe_env%ham_zero_grp(:, :, i_grp, ispin, ikp_local), &
-                                sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
-                                img_list=sbe_env%grp_images(first_img:last_img))
-                  DO i_dir = 1, 3
-                     CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), &
-                                   sbe_env%ham_zero_dk_grp(:, :, i_grp, i_dir, ispin, ikp_local), &
-                                   sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), i_dir, sbe_env%hmat, &
-                                   img_list=sbe_env%grp_images(first_img:last_img))
-                  END DO
-               END DO
-            END DO
-         END DO
+         CALL build_group_sums(sbe_env)
       END IF
 
       ! 5. Output
       IF (unit_nr > 0) THEN
          IF (sbe_env%grp_ready) THEN
-            WRITE (unit_nr, "(A,T61,2I10)") " SBE| Image groups along the field, images summed", n_grp, n_img
-            WRITE (unit_nr, "(A,T71,F10.3)") " SBE| Memory per rank for image group sums [GiB]", &
+            WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of image groups", n_grp
+            WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of images in the groups", n_list
+            WRITE (unit_nr, "(A,T71,F10.3)") " SBE| Memory for image group sums, largest rank [GiB]", &
                REAL(sum_bytes, KIND=dp)/(1024.0_dp**3)
             WRITE (unit_nr, "(A,T70,ES11.3)") " SBE| Grouping tolerance [bohr]", tol
             IF (n_grp > 1) WRITE (unit_nr, "(A,T59,2ES11.3)") &
-               " SBE| Largest q spread in a group, smallest gap [bohr]", max_spread, min_gap
+               " SBE| Largest group half-width, smallest group gap [bohr]", max_half_width, min_gap
          ELSE
-            WRITE (unit_nr, "(A,T61,2I10)") " SBE| Image groups along the field, images summed", 0, n_img
+            WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of image groups", 0
             IF (.NOT. one_line) THEN
-               WRITE (unit_nr, "(A)") " SBE| Image groups not used: fields in several directions"
-            ELSE IF (4*n_grp > n_img) THEN
+               WRITE (unit_nr, "(A)") " SBE| Image groups not used: EFIELD POLARISATION in several directions"
+            ELSE IF (.NOT. pays) THEN
                WRITE (unit_nr, "(A)") " SBE| Image groups not used: too few images per group"
             ELSE
-               WRITE (unit_nr, "(A)") " SBE| Image groups not used: memory above 1 GiB per rank"
+               WRITE (unit_nr, "(A,F0.1,A)") " SBE| Image groups not used: their sums exceed ", &
+                  REAL(max_group_sum_bytes, KIND=dp)/(1024.0_dp**3), " GiB per rank"
             END IF
          END IF
       END IF
 
-      DEALLOCATE (in_union, union, q, order, group_start)
+      DEALLOCATE (in_union, images, q, order, grp_first)
       CALL timestop(handle)
    END SUBROUTINE build_image_groups
+
+! **************************************************************************************************
+!> \brief Stores per local k-point the partial Bloch sums G_g(k) = Σ_{R∈g} e^(2πi k·n_R) X(R) of each image
+!>        group g, X = S, d_α, H0; for ∂H0/∂k_α the summand is i R_α e^(2πi k·n_R) H0(R), R = hmat n_R
+!> \param sbe_env SBE environment, with grp_images, grp_first and grp_q set by build_image_groups
+!> \date 12.2026
+!> \author Maximilian Graml
+! **************************************************************************************************
+   SUBROUTINE build_group_sums(sbe_env)
+      TYPE(sbe_env_type), INTENT(INOUT), POINTER         :: sbe_env
+
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'build_group_sums'
+
+      INTEGER                                            :: grp_begin, grp_end, handle, i_dir, &
+                                                            i_grp, ikp, ikp_local, ispin, n_grp
+
+      CALL timeset(routineN, handle)
+      n_grp = SIZE(sbe_env%grp_q)
+      DEALLOCATE (sbe_env%overlap_grp, sbe_env%moments_grp, sbe_env%ham_zero_grp, sbe_env%ham_zero_dk_grp)
+      ALLOCATE (sbe_env%overlap_grp(sbe_env%n_ao, sbe_env%n_ao, n_grp, sbe_env%local_nkp), &
+                sbe_env%moments_grp(sbe_env%n_ao, sbe_env%n_ao, n_grp, 3, sbe_env%local_nkp), &
+                sbe_env%ham_zero_grp(sbe_env%n_ao, sbe_env%n_ao, n_grp, sbe_env%n_spin, sbe_env%local_nkp), &
+                sbe_env%ham_zero_dk_grp(sbe_env%n_ao, sbe_env%n_ao, n_grp, 3, sbe_env%n_spin, sbe_env%local_nkp))
+      DO ikp = sbe_env%kpoints%kp_dist(1, sbe_env%mepos), sbe_env%kpoints%kp_dist(2, sbe_env%mepos)
+         ikp_local = ikp - sbe_env%kpoints%kp_dist(1, sbe_env%mepos) + 1
+         DO i_grp = 1, n_grp
+            ! Positions of the group's images in grp_images
+            grp_begin = sbe_env%grp_first(i_grp)
+            grp_end = sbe_env%grp_first(i_grp + 1) - 1
+            ! G_g(k) = Σ_{R∈g} e^(2πi k·n_R) X(R) at the unshifted k
+            CALL rs_to_kp(sbe_env%overlap_rs(1, :, :, :), sbe_env%overlap_grp(:, :, i_grp, ikp_local), &
+                          sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
+                          img_list=sbe_env%grp_images(grp_begin:grp_end))
+            DO i_dir = 1, 3
+               CALL rs_to_kp(sbe_env%moments_rs(i_dir, :, :, :), sbe_env%moments_grp(:, :, i_grp, i_dir, ikp_local), &
+                             sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
+                             img_list=sbe_env%grp_images(grp_begin:grp_end))
+            END DO
+            DO ispin = 1, sbe_env%n_spin
+               CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), &
+                             sbe_env%ham_zero_grp(:, :, i_grp, ispin, ikp_local), &
+                             sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
+                             img_list=sbe_env%grp_images(grp_begin:grp_end))
+               DO i_dir = 1, 3
+                  ! ∂H0/∂k_α: G_g(k) = Σ_{R∈g} i R_α e^(2πi k·n_R) H0(R), R = hmat n_R
+                  CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), &
+                                sbe_env%ham_zero_dk_grp(:, :, i_grp, i_dir, ispin, ikp_local), &
+                                sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), i_dir, sbe_env%hmat, &
+                                img_list=sbe_env%grp_images(grp_begin:grp_end))
+               END DO
+            END DO
+         END DO
+      END DO
+      CALL timestop(handle)
+   END SUBROUTINE build_group_sums
 END MODULE sbe
