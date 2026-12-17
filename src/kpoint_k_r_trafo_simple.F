@@ -49,6 +49,8 @@ MODULE kpoint_k_r_trafo_simple
    PRIVATE
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_k_r_trafo_simple'
+   ! Multiply-adds per rs_to_kp call (rows x columns x images summed) below which threads cost more than they save
+   INTEGER(KIND=int_8), PARAMETER, PRIVATE :: min_work_threaded = 2_int_8**15
 
    PUBLIC :: replicate_rs_matrices, &
              rs_to_kp, &
@@ -236,18 +238,22 @@ CONTAINS
       !$OMP END PARALLEL DO
    END SUBROUTINE write_block_no_sym
 ! **************************************************************************************************
-!> \brief Integrate RS matrices (stored as Fortran array) into a kpoint matrix at given kp
+!> \brief M_μν(k) = Σ_R e^(2πi k·n_R) M_μν(R), n_R = index_to_cell(:, R), over the listed images R;
+!>        with deriv_direction α, ∂M_μν(k)/∂k_α = Σ_R i R_α e^(2πi k·n_R) M_μν(R), R = hmat n_R
 !> \param rs_real Multidimensional array of real parts of the matrix, dim 1 : rows, dim 2 : cols, dim 3 : image index
 !> \param ks_complex Target complex k-space matrix
 !> \param index_to_cell Gets the image cell coordinates from the rs_dbcsr index
 !> \param xkp Single kpoint where the transformation is evalued at
 !> \param deriv_direction Derivative direction - indicates along which cartesian direction to take the derivative
 !> \param hmat Cell size matrix, required for the derivative
-!> \param img_list Images to sum, all when absent; an empty list gives a zero matrix
+!> \param img_list Images summed, as indices into dim 3 of rs_real; all when absent, none gives a zero matrix
 !> \date 11.2025
+!> \par History
+!>    12.2026 Threads over column blocks, optional img_list [Maximilian Graml]
 !> \author Stepan Marek
-!> \note One OpenMP region per call, over blocks of columns, one block per thread; a single block
-!>       inside a parallel region or when rows x columns x images summed is below min_work_threaded.
+!> \note Threads take blocks of columns, at most one each, so each writes only its own columns of
+!>       ks_complex and needs no reduction. No threads inside a caller's parallel region (the k-point
+!>       moments call it there) or below min_work_threaded.
 ! **************************************************************************************************
    SUBROUTINE rs_to_kp(rs_real, ks_complex, index_to_cell, xkp, deriv_direction, hmat, img_list)
       REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: rs_real
@@ -260,7 +266,6 @@ CONTAINS
       INTEGER, DIMENSION(:), INTENT(IN), OPTIONAL        :: img_list
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'rs_to_kp'
-      INTEGER(KIND=int_8), PARAMETER :: min_work_threaded = 2_int_8**15
 
       COMPLEX(KIND=dp)                                   :: factor, phase
       INTEGER :: block_width, first_col, handle, i_block, i_col, i_img, i_list, i_row, &
@@ -272,9 +277,17 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(3)                        :: cell_vector
 
       CALL timeset(routineN, handle)
+      ! Steps:
+      !   1. Sizes and the images to sum
+      !   2. Factor f_R of each image
+      !   3. Threads from the work
+      !   4. Sums per column block
       IF (PRESENT(deriv_direction) .AND. .NOT. PRESENT(hmat)) THEN
          CALL cp_abort(__LOCATION__, "Derivative requested but h matrix not provided!")
       END IF
+
+      ! 1. Sizes and the images to sum
+      ! One list in both cases, so step 4 reads rs_real(:, :, images(i_list)) either way
       n_row = SIZE(ks_complex, 1)
       n_col = SIZE(ks_complex, 2)
       IF (PRESENT(img_list)) THEN
@@ -287,12 +300,14 @@ CONTAINS
          images(:) = [(i_img, i_img=1, n_list)]
       END IF
 
-      ! phase e^(2 pi i k.R) of each image, times i R(direction) for the derivative
+      ! 2. Factor f_R of each image
+      ! f_R = e^(2πi k·n_R), n_R = index_to_cell(:, R); for ∂/∂k_α, f_R = i R_α e^(2πi k·n_R)
       ALLOCATE (factor_re(n_list), factor_im(n_list))
       DO i_list = 1, n_list
          angle = twopi*SUM(xkp(:)*index_to_cell(:, images(i_list)))
          phase = CMPLX(COS(angle), SIN(angle), KIND=dp)
          IF (PRESENT(deriv_direction)) THEN
+            ! R_α = Σ_β hmat_αβ n_R,β, the Cartesian cell vector
             cell_vector = MATMUL(hmat, index_to_cell(1:3, images(i_list)))
             factor = CMPLX(0.0_dp, cell_vector(deriv_direction), KIND=dp)*phase
          ELSE
@@ -302,17 +317,20 @@ CONTAINS
          factor_im(i_list) = AIMAG(factor)
       END DO
 
-      ! threads only for enough work: below min_work_threaded they cost more than they save
-      ! (kernel timings, n_ao 26 to 1000)
+      ! 3. Threads from the work
+      ! None inside a caller's parallel region, nor below min_work_threaded
       IF (.NOT. omp_in_parallel() .AND. INT(n_row, int_8)*n_col*n_list >= min_work_threaded) THEN
          n_threads = omp_get_max_threads()
       ELSE
          n_threads = 1
       END IF
+      ! MAX: an empty matrix gets width 1 and no block
       max_block_width = MAX(1, (n_col + n_threads - 1)/n_threads)
       n_blocks = (n_col + max_block_width - 1)/max_block_width
 
-      ! each block sums all images into private real and imaginary parts, then writes its columns
+      ! 4. Sums per column block
+      ! Re/Im ks_μν(k) = Σ_R Re/Im(f_R) rs_μν(R), ν in the block's columns; rs_real is real, so the
+      ! two parts are real sums over the same operand, and each block writes only its own columns
       !$OMP PARALLEL IF(n_blocks > 1) DEFAULT(NONE) &
       !$OMP SHARED(rs_real, ks_complex, images, factor_re, factor_im, n_row, n_col, n_list, max_block_width, n_blocks) &
       !$OMP PRIVATE(ks_block_re, ks_block_im, i_block, first_col, block_width, i_list, i_col, i_row)
@@ -466,7 +484,7 @@ CONTAINS
       CALL timestop(handle)
    END SUBROUTINE fm_rs_to_kp
 ! **************************************************************************************************
-!> \brief Adds a single RS array with correct phase factor to the target k-space argument
+!> \brief Adds one image: ks_μν += e^(2πi k·n_R) rs_μν(R), R = imindex, n_R = index_to_cell(:, R)
 !> \param ks_array_out The array representing (part) of the complex k-space matrix
 !> \param rs_array_in The RS input array
 !> \param xkp The kpoint coordinates, in units of unit cell
@@ -476,7 +494,7 @@ CONTAINS
 !>    05.2024 Created [Jan Wilhelm]
 !>    11.2025 Added k-derivative option [Shridhar Shanbhag]
 !>    11.2025 Moved to general file [Stepan Marek]
-!>    12.2026 k-derivative moved to rs_to_kp, its only user [Max Graml]
+!>    12.2026 k-derivative option removed, rs_to_kp applies it itself [Maximilian Graml]
 !> \note Always produces non-symmetric matrix, given a non-symmetric RS array
 ! **************************************************************************************************
    SUBROUTINE add_rs_to_kp(ks_array_out, rs_array_in, xkp, imindex, index_to_cell)
