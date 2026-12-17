@@ -143,7 +143,7 @@ CONTAINS
       END DO
       DEALLOCATE (moments_rs_img)
       CALL get_nonzero_images(sbe_env%moments_rs, sbe_env%nonzero_img_moments)
-      IF (unit_nr > 0) WRITE (unit_nr, "(A,T51,3I10)") " SBE| Nonzero images of S, H0 and moments", &
+      IF (unit_nr > 0) WRITE (unit_nr, "(A,T51,3I10)") " SBE| Mirror images summed for S, H0, dipoles", &
          SIZE(sbe_env%nonzero_img_overlap), SIZE(sbe_env%nonzero_img_ham_zero), SIZE(sbe_env%nonzero_img_moments)
 
       ! Initialization of the density matrix
@@ -666,9 +666,12 @@ CONTAINS
    END SUBROUTINE calculate_local_bandstructure
 
 ! **************************************************************************************************
-!> \brief Images where a real-space array has a nonzero element, for any value of its first index
+!> \brief Lists the images where a real-space array has a nonzero element for any first index;
+!>        rs_to_kp sums only these
 !> \param array_rs Real-space array, dim 1 : spin or direction, dim 2 : rows, dim 3 : cols, dim 4 : images
 !> \param images Indices of those images, ascending
+!> \date 12.2026
+!> \author Maximilian Graml
 ! **************************************************************************************************
    SUBROUTINE get_nonzero_images(array_rs, images)
       REAL(KIND=dp), DIMENSION(:, :, :, :), INTENT(IN)   :: array_rs
@@ -677,7 +680,7 @@ CONTAINS
       INTEGER                                            :: i_img
       LOGICAL, DIMENSION(SIZE(array_rs, 4))              :: is_nonzero
 
-      ! exact test, so the sum over these images equals the sum over all
+      ! Exact test, so the sum over these images equals the sum over all
       DO i_img = 1, SIZE(array_rs, 4)
          is_nonzero(i_img) = ANY(array_rs(:, :, :, i_img) /= 0.0_dp)
       END DO
