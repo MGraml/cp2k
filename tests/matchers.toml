@@ -1432,6 +1432,27 @@ class   = 'GenericMatcher'
 pattern = 'Maximum timestep t* [as]:'
 column  = 5
 
+# Image groups an SBE run sums its images into, 0 when it takes no groups.
+[SBE_PATH_GROUPS]
+class   = 'GenericMatcher'
+pattern = 'SBE\| Image groups along the field, images summed'
+column  = 9
+regex   = true
+
+# Re j_x of an SBE run on graphene at 0.2 fs, along the field of the strong-field decks.
+[SBE_GRAPHENE_CURR_X]
+class   = 'GenericMatcher'
+pattern = 'SBE_CURRENT\|\s+0\.200+'
+column  = 3
+regex   = true
+
+# Re n of band 4 in spin B of an SBE run on graphene at its last step, 0.202 fs.
+[SBE_GRAPHENE_OCC_B]
+class   = 'GenericMatcher'
+pattern = 'SBE_OCC_B\|\s+0\.20+'
+column  = 9
+regex   = true
+
 [SBE_H2_OCC]
 class   = 'GenericMatcher'
 pattern = 'SBE_OCC_A\|\s+0.250+'
