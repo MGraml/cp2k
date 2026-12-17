@@ -75,17 +75,23 @@ MODULE sbe_types
       INTEGER, DIMENSION(:), ALLOCATABLE                 :: nonzero_img_overlap, &
                                                             nonzero_img_ham_zero, &
                                                             nonzero_img_moments
-      ! Image groups along the field (all fields on one line): partial Bloch sums per group, used when grp_ready
+      ! Image groups along the field direction (all fields along one direction, or none): partial Bloch sums per
+      ! group, used when grp_ready
       LOGICAL                                            :: grp_ready = .FALSE.
-      REAL(KIND=dp), DIMENSION(3)                        :: grp_direction = 0.0_dp ! unit vector of the field line
-      INTEGER, DIMENSION(:), ALLOCATABLE                 :: grp_images, & ! images of the three lists, sorted by q
-                                                            grp_first ! position of each group's first image, then n+1
-      REAL(KIND=dp), DIMENSION(:), ALLOCATABLE           :: grp_q ! distance of each group along the field
+      ! Unit vector p of the field direction, zero without a field
+      REAL(KIND=dp), DIMENSION(3)                        :: grp_direction = 0.0_dp
+      ! Images of the three lists, sorted by their position q along p
+      INTEGER, DIMENSION(:), ALLOCATABLE                 :: grp_images
+      ! Position in grp_images of each group's first image, then SIZE(grp_images) + 1
+      INTEGER, DIMENSION(:), ALLOCATABLE                 :: grp_first
+      REAL(KIND=dp), DIMENSION(:), ALLOCATABLE           :: grp_q ! position q_g of each group's middle along p
       COMPLEX(KIND=dp), DIMENSION(:), ALLOCATABLE        :: grp_phases ! phase of each group at the current shift
       ! Rows and columns first, so that each group's matrix is contiguous for groups_to_kp
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :), ALLOCATABLE :: overlap_grp ! d 3 : groups, d 4 : local kpoints
-      COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :), ALLOCATABLE :: moments_grp, & ! d 4 : direction, d 5 : local kpoints
-                                                                 ham_zero_grp ! d 4 : spins, d 5 : local kpoints
+      ! d 3 : groups, d 4 : direction, d 5 : local kpoints
+      COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :), ALLOCATABLE :: moments_grp
+      ! d 3 : groups, d 4 : spins, d 5 : local kpoints
+      COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :), ALLOCATABLE :: ham_zero_grp
       ! d 3 : groups, d 4 : direction of the derivative, d 5 : spins, d 6 : local kpoints
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :, :), ALLOCATABLE :: ham_zero_dk_grp
       ! Propagation target - density matrix
