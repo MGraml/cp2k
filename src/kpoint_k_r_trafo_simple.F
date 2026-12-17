@@ -27,11 +27,14 @@ MODULE kpoint_k_r_trafo_simple
    USE cp_fm_struct,                    ONLY: cp_fm_struct_equivalent
    USE cp_fm_types,                     ONLY: cp_fm_get_info,&
                                               cp_fm_type
-   USE kinds,                           ONLY: dp
+   USE kinds,                           ONLY: dp,&
+                                              int_8
    USE kpoint_types,                    ONLY: kpoint_type
    USE mathconstants,                   ONLY: twopi,&
                                               z_zero
    USE message_passing,                 ONLY: mp_comm_type
+   USE omp_lib,                         ONLY: omp_get_max_threads,&
+                                              omp_in_parallel
    USE particle_types,                  ONLY: particle_type
    USE qs_neighbor_list_types,          ONLY: get_iterator_info,&
                                               neighbor_list_iterate,&
@@ -242,6 +245,8 @@ CONTAINS
 !> \param hmat Cell size matrix, required for the derivative
 !> \date 11.2025
 !> \author Stepan Marek
+!> \note One OpenMP region per call, over blocks of columns, one block per thread; a single block
+!>       inside a parallel region or when rows x columns x images is below min_work_threaded.
 ! **************************************************************************************************
    SUBROUTINE rs_to_kp(rs_real, ks_complex, index_to_cell, xkp, deriv_direction, hmat)
       REAL(KIND=dp), DIMENSION(:, :, :), INTENT(IN)      :: rs_real
@@ -253,23 +258,74 @@ CONTAINS
          OPTIONAL                                        :: hmat
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'rs_to_kp'
+      INTEGER(KIND=int_8), PARAMETER :: min_work_threaded = 2_int_8**15
 
-      INTEGER                                            :: handle, i, n_images
+      COMPLEX(KIND=dp)                                   :: phase
+      INTEGER                                            :: block_width, first_col, handle, i_block, &
+                                                            i_col, i_img, i_row, n_blocks, n_col, &
+                                                            n_cols_block, n_images, n_row, &
+                                                            n_threads
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: phase_im, phase_re
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: ks_block_im, ks_block_re
+      REAL(KIND=dp), DIMENSION(3)                        :: cell_vector
 
       CALL timeset(routineN, handle)
-      ! Get matrix constants
-      n_images = SIZE(rs_real, 3)
-      ! Get the required derivatives for the deriv direction
-      IF (PRESENT(deriv_direction)) THEN
-         IF (.NOT. PRESENT(hmat) .AND. deriv_direction /= 0) THEN
-            CALL cp_abort(__LOCATION__, "Derivative requested but h matrix not provided!")
-         END IF
+      IF (PRESENT(deriv_direction) .AND. .NOT. PRESENT(hmat)) THEN
+         CALL cp_abort(__LOCATION__, "Derivative requested but h matrix not provided!")
       END IF
-      ! Now, iterate over realspace and build the sum
-      ks_complex(:, :) = CMPLX(0.0, 0.0, KIND=dp)
-      DO i = 1, n_images
-         CALL add_rs_to_kp(ks_complex, rs_real(:, :, i), xkp, i, index_to_cell, deriv_direction, hmat)
+      n_row = SIZE(ks_complex, 1)
+      n_col = SIZE(ks_complex, 2)
+      n_images = SIZE(rs_real, 3)
+
+      ! phase e^(2 pi i k.R) of each image, times i R(direction) for the derivative
+      ALLOCATE (phase_re(n_images), phase_im(n_images))
+      DO i_img = 1, n_images
+         phase = CMPLX(COS(twopi*SUM(xkp(:)*index_to_cell(:, i_img))), &
+                       SIN(twopi*SUM(xkp(:)*index_to_cell(:, i_img))), KIND=dp)
+         IF (PRESENT(deriv_direction)) THEN
+            cell_vector = MATMUL(hmat, index_to_cell(1:3, i_img))
+            phase = CMPLX(0.0_dp, cell_vector(deriv_direction), KIND=dp)*phase
+         END IF
+         phase_re(i_img) = REAL(phase, KIND=dp)
+         phase_im(i_img) = AIMAG(phase)
       END DO
+
+      ! threads only for enough work: below min_work_threaded they cost more than they save
+      ! (kernel timings, n_ao 26 to 1000)
+      n_threads = 1
+      IF (.NOT. omp_in_parallel() .AND. INT(n_row, int_8)*n_col*n_images >= min_work_threaded) THEN
+         n_threads = omp_get_max_threads()
+      END IF
+      n_cols_block = MAX(1, (n_col + n_threads - 1)/n_threads)
+      n_blocks = (n_col + n_cols_block - 1)/n_cols_block
+
+      ! each block sums all images into private real and imaginary parts, then writes its columns
+      !$OMP PARALLEL IF(n_blocks > 1) DEFAULT(NONE) &
+      !$OMP SHARED(rs_real, ks_complex, phase_re, phase_im, n_row, n_col, n_images, n_cols_block, n_blocks) &
+      !$OMP PRIVATE(ks_block_re, ks_block_im, i_block, first_col, block_width, i_img, i_col, i_row)
+      ALLOCATE (ks_block_re(n_row, n_cols_block), ks_block_im(n_row, n_cols_block))
+      !$OMP DO SCHEDULE(STATIC)
+      DO i_block = 1, n_blocks
+         first_col = (i_block - 1)*n_cols_block + 1
+         block_width = MIN(n_col, i_block*n_cols_block) - first_col + 1
+         ks_block_re(:, 1:block_width) = 0.0_dp
+         ks_block_im(:, 1:block_width) = 0.0_dp
+         DO i_img = 1, n_images
+            DO i_col = 1, block_width
+               DO i_row = 1, n_row
+                  ks_block_re(i_row, i_col) = ks_block_re(i_row, i_col) + &
+                                              phase_re(i_img)*rs_real(i_row, first_col + i_col - 1, i_img)
+                  ks_block_im(i_row, i_col) = ks_block_im(i_row, i_col) + &
+                                              phase_im(i_img)*rs_real(i_row, first_col + i_col - 1, i_img)
+               END DO
+            END DO
+         END DO
+         ks_complex(:, first_col:first_col + block_width - 1) = &
+            CMPLX(ks_block_re(:, 1:block_width), ks_block_im(:, 1:block_width), KIND=dp)
+      END DO
+      !$OMP END DO
+      DEALLOCATE (ks_block_re, ks_block_im)
+      !$OMP END PARALLEL
       CALL timestop(handle)
    END SUBROUTINE rs_to_kp
 
@@ -403,49 +459,32 @@ CONTAINS
 !> \param xkp The kpoint coordinates, in units of unit cell
 !> \param imindex The RS index, used for index to cell determination
 !> \param index_to_cell Getting cell coordinates from the imindex
-!> \param deriv_direction The cartesian direction of the derivative
-!> \param hmat The unit cell dimensions
 !> \par History
 !>    05.2024 Created [Jan Wilhelm]
 !>    11.2025 Added k-derivative option [Shridhar Shanbhag]
 !>    11.2025 Moved to general file [Stepan Marek]
+!>    12.2026 k-derivative moved to rs_to_kp, its only user [Max Graml]
 !> \note Always produces non-symmetric matrix, given a non-symmetric RS array
 ! **************************************************************************************************
-   SUBROUTINE add_rs_to_kp(ks_array_out, rs_array_in, xkp, imindex, index_to_cell, deriv_direction, hmat)
+   SUBROUTINE add_rs_to_kp(ks_array_out, rs_array_in, xkp, imindex, index_to_cell)
       COMPLEX(KIND=dp), DIMENSION(:, :), INTENT(INOUT)   :: ks_array_out
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: rs_array_in
       REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: xkp
       INTEGER, INTENT(IN)                                :: imindex
       INTEGER, DIMENSION(:, :), INTENT(IN)               :: index_to_cell
-      INTEGER, INTENT(IN), OPTIONAL                      :: deriv_direction
-      REAL(KIND=dp), DIMENSION(3, 3), INTENT(IN), &
-         OPTIONAL                                        :: hmat
 
-      COMPLEX(KIND=dp)                                   :: deriv_factor, phase_factor
+      COMPLEX(KIND=dp)                                   :: phase_factor
       INTEGER                                            :: i, j
-      REAL(KIND=dp), DIMENSION(3)                        :: cell_vector
-
-      IF (PRESENT(deriv_direction) .AND. (.NOT. PRESENT(hmat))) THEN
-         CALL cp_abort(__LOCATION__, "Deriv. direction given but no hmat provided")
-      END IF
-
-      deriv_factor = CMPLX(1.0, 0.0, KIND=dp)
-      IF (PRESENT(deriv_direction)) THEN
-         cell_vector = MATMUL(hmat, index_to_cell(1:3, imindex))
-         ! Multiply by i R(direction)
-         deriv_factor = CMPLX(0.0, cell_vector(deriv_direction), KIND=dp)
-      END IF
 
       phase_factor = CMPLX(COS(twopi*SUM(xkp(:)*index_to_cell(:, imindex))), &
                            SIN(twopi*SUM(xkp(:)*index_to_cell(:, imindex))), KIND=dp)
 
       !$OMP PARALLEL DO DEFAULT(NONE) &
       !$OMP PRIVATE(i,j) &
-      !$OMP SHARED(ks_array_out, rs_array_in, deriv_factor, phase_factor)
+      !$OMP SHARED(ks_array_out, rs_array_in, phase_factor)
       DO j = 1, SIZE(ks_array_out, 2)
          DO i = 1, SIZE(ks_array_out, 1)
-            ks_array_out(i, j) = ks_array_out(i, j) + &
-                                 deriv_factor*phase_factor*rs_array_in(i, j)
+            ks_array_out(i, j) = ks_array_out(i, j) + phase_factor*rs_array_in(i, j)
          END DO
       END DO
       !$OMP END PARALLEL DO
