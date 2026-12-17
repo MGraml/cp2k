@@ -50,7 +50,8 @@ MODULE kpoint_k_r_trafo_simple
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_k_r_trafo_simple'
    ! Multiply-adds per call below which threads cost more than they save: rows x columns x images summed in
-   ! rs_to_kp, rows x columns x groups in groups_to_kp
+   ! rs_to_kp (real), rows x columns x groups in groups_to_kp (complex, about two real ones); chosen from
+   ! rs_to_kp's timings, used untimed for groups_to_kp
    INTEGER(KIND=int_8), PARAMETER, PRIVATE :: min_work_threaded = 2_int_8**15
 
    PUBLIC :: replicate_rs_matrices, &
@@ -370,8 +371,9 @@ CONTAINS
 !> \param ks_complex Target complex k-space matrix
 !> \date 12.2026
 !> \author Maximilian Graml
-!> \note Threads take blocks of columns as in rs_to_kp, and one thread sums each element over the groups in
-!>       ascending order, so the result does not depend on the number of threads.
+!> \note Threads take blocks of columns with rs_to_kp's setup; each block keeps one complex accumulator, where
+!>       rs_to_kp keeps a real and an imaginary one. One thread sums each element over the groups in ascending
+!>       order, so the result does not depend on the number of threads.
 ! **************************************************************************************************
    SUBROUTINE groups_to_kp(grp_sums, phases, ks_complex)
       COMPLEX(KIND=dp), DIMENSION(:, :, :), INTENT(IN)   :: grp_sums
