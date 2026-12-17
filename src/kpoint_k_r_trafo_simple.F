@@ -262,13 +262,12 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'rs_to_kp'
       INTEGER(KIND=int_8), PARAMETER :: min_work_threaded = 2_int_8**15
 
-      COMPLEX(KIND=dp)                                   :: phase
-      INTEGER                                            :: block_width, first_col, handle, i_block, &
-                                                            i_col, i_img, i_row, n_blocks, n_col, &
-                                                            n_cols_block, n_images, n_row, &
-                                                            n_threads
+      COMPLEX(KIND=dp)                                   :: factor, phase
+      INTEGER :: block_width, first_col, handle, i_block, i_col, i_img, i_list, i_row, &
+         max_block_width, n_blocks, n_col, n_list, n_row, n_threads
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: images
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: phase_im, phase_re
+      REAL(KIND=dp)                                      :: angle
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: factor_im, factor_re
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: ks_block_im, ks_block_re
       REAL(KIND=dp), DIMENSION(3)                        :: cell_vector
 
@@ -279,55 +278,58 @@ CONTAINS
       n_row = SIZE(ks_complex, 1)
       n_col = SIZE(ks_complex, 2)
       IF (PRESENT(img_list)) THEN
-         n_images = SIZE(img_list)
-         ALLOCATE (images(n_images))
+         n_list = SIZE(img_list)
+         ALLOCATE (images(n_list))
          images(:) = img_list(:)
       ELSE
-         n_images = SIZE(rs_real, 3)
-         ALLOCATE (images(n_images))
-         images(:) = [(i_img, i_img=1, n_images)]
+         n_list = SIZE(rs_real, 3)
+         ALLOCATE (images(n_list))
+         images(:) = [(i_img, i_img=1, n_list)]
       END IF
 
       ! phase e^(2 pi i k.R) of each image, times i R(direction) for the derivative
-      ALLOCATE (phase_re(n_images), phase_im(n_images))
-      DO i_img = 1, n_images
-         phase = CMPLX(COS(twopi*SUM(xkp(:)*index_to_cell(:, images(i_img)))), &
-                       SIN(twopi*SUM(xkp(:)*index_to_cell(:, images(i_img)))), KIND=dp)
+      ALLOCATE (factor_re(n_list), factor_im(n_list))
+      DO i_list = 1, n_list
+         angle = twopi*SUM(xkp(:)*index_to_cell(:, images(i_list)))
+         phase = CMPLX(COS(angle), SIN(angle), KIND=dp)
          IF (PRESENT(deriv_direction)) THEN
-            cell_vector = MATMUL(hmat, index_to_cell(1:3, images(i_img)))
-            phase = CMPLX(0.0_dp, cell_vector(deriv_direction), KIND=dp)*phase
+            cell_vector = MATMUL(hmat, index_to_cell(1:3, images(i_list)))
+            factor = CMPLX(0.0_dp, cell_vector(deriv_direction), KIND=dp)*phase
+         ELSE
+            factor = phase
          END IF
-         phase_re(i_img) = REAL(phase, KIND=dp)
-         phase_im(i_img) = AIMAG(phase)
+         factor_re(i_list) = REAL(factor, KIND=dp)
+         factor_im(i_list) = AIMAG(factor)
       END DO
 
       ! threads only for enough work: below min_work_threaded they cost more than they save
       ! (kernel timings, n_ao 26 to 1000)
-      n_threads = 1
-      IF (.NOT. omp_in_parallel() .AND. INT(n_row, int_8)*n_col*n_images >= min_work_threaded) THEN
+      IF (.NOT. omp_in_parallel() .AND. INT(n_row, int_8)*n_col*n_list >= min_work_threaded) THEN
          n_threads = omp_get_max_threads()
+      ELSE
+         n_threads = 1
       END IF
-      n_cols_block = MAX(1, (n_col + n_threads - 1)/n_threads)
-      n_blocks = (n_col + n_cols_block - 1)/n_cols_block
+      max_block_width = MAX(1, (n_col + n_threads - 1)/n_threads)
+      n_blocks = (n_col + max_block_width - 1)/max_block_width
 
       ! each block sums all images into private real and imaginary parts, then writes its columns
       !$OMP PARALLEL IF(n_blocks > 1) DEFAULT(NONE) &
-      !$OMP SHARED(rs_real, ks_complex, images, phase_re, phase_im, n_row, n_col, n_images, n_cols_block, n_blocks) &
-      !$OMP PRIVATE(ks_block_re, ks_block_im, i_block, first_col, block_width, i_img, i_col, i_row)
-      ALLOCATE (ks_block_re(n_row, n_cols_block), ks_block_im(n_row, n_cols_block))
+      !$OMP SHARED(rs_real, ks_complex, images, factor_re, factor_im, n_row, n_col, n_list, max_block_width, n_blocks) &
+      !$OMP PRIVATE(ks_block_re, ks_block_im, i_block, first_col, block_width, i_list, i_col, i_row)
+      ALLOCATE (ks_block_re(n_row, max_block_width), ks_block_im(n_row, max_block_width))
       !$OMP DO SCHEDULE(STATIC)
       DO i_block = 1, n_blocks
-         first_col = (i_block - 1)*n_cols_block + 1
-         block_width = MIN(n_col, i_block*n_cols_block) - first_col + 1
+         first_col = (i_block - 1)*max_block_width + 1
+         block_width = MIN(n_col, i_block*max_block_width) - first_col + 1
          ks_block_re(:, 1:block_width) = 0.0_dp
          ks_block_im(:, 1:block_width) = 0.0_dp
-         DO i_img = 1, n_images
+         DO i_list = 1, n_list
             DO i_col = 1, block_width
                DO i_row = 1, n_row
                   ks_block_re(i_row, i_col) = ks_block_re(i_row, i_col) + &
-                                              phase_re(i_img)*rs_real(i_row, first_col + i_col - 1, images(i_img))
+                                              factor_re(i_list)*rs_real(i_row, first_col + i_col - 1, images(i_list))
                   ks_block_im(i_row, i_col) = ks_block_im(i_row, i_col) + &
-                                              phase_im(i_img)*rs_real(i_row, first_col + i_col - 1, images(i_img))
+                                              factor_im(i_list)*rs_real(i_row, first_col + i_col - 1, images(i_list))
                END DO
             END DO
          END DO
