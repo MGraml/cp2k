@@ -71,6 +71,10 @@ MODULE sbe_types
       REAL(KIND=dp), DIMENSION(:, :, :, :), ALLOCATABLE  :: overlap_rs, &
                                                             ham_zero_rs, &! d 1 : spins, d 2 : rows, d 3 : cols, d 4 : images
                                                             moments_rs
+      ! images where the rs array above has a nonzero element, the only ones rs_to_kp sums
+      INTEGER, DIMENSION(:), ALLOCATABLE                 :: nonzero_img_overlap, &
+                                                            nonzero_img_ham_zero, &
+                                                            nonzero_img_moments
       ! Propagation target - density matrix
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :), &
          ALLOCATABLE                                     :: densmat, &  ! d1 : spins, d2 : rows, d3 : cols, d4 : local kpoints
@@ -227,6 +231,8 @@ CONTAINS
       ALLOCATE (sbe_env%overlap_rs(1, sbe_env%n_ao, sbe_env%n_ao, sbe_env%n_images), source=0.0_dp)
       ALLOCATE (sbe_env%ham_zero_rs(sbe_env%n_spin, sbe_env%n_ao, sbe_env%n_ao, sbe_env%n_images), source=0.0_dp)
       ALLOCATE (sbe_env%moments_rs(3, sbe_env%n_ao, sbe_env%n_ao, sbe_env%n_images), source=0.0_dp)
+      ! filled in run_propagation_sbe once each array is; the moments are transformed while still zero
+      ALLOCATE (sbe_env%nonzero_img_overlap(0), sbe_env%nonzero_img_ham_zero(0), sbe_env%nonzero_img_moments(0))
 
       ! Allocate k-matrices
       ALLOCATE (sbe_env%overlap_kp(sbe_env%n_ao, sbe_env%n_ao), source=CMPLX(0.0, 0.0, KIND=dp))
@@ -319,10 +325,12 @@ CONTAINS
       CALL kpoint_release(sbe_env%kpoints)
 
       DEALLOCATE (sbe_env%overlap_rs)
+      DEALLOCATE (sbe_env%nonzero_img_overlap)
       DEALLOCATE (sbe_env%overlap_kp)
       DEALLOCATE (sbe_env%inv_overlap_kp)
 
       DEALLOCATE (sbe_env%ham_zero_rs)
+      DEALLOCATE (sbe_env%nonzero_img_ham_zero)
       DEALLOCATE (sbe_env%ham_zero_kp)
       DEALLOCATE (sbe_env%ham_kp)
 
@@ -330,6 +338,7 @@ CONTAINS
       DEALLOCATE (sbe_env%gathered_occupations)
 
       DEALLOCATE (sbe_env%moments_rs)
+      DEALLOCATE (sbe_env%nonzero_img_moments)
       DEALLOCATE (sbe_env%moments_kp)
 
       DEALLOCATE (sbe_env%densmat)
