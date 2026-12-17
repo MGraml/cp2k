@@ -7,8 +7,8 @@
 
 ! **************************************************************************************************
 !> \brief Implements simple k-space/R-space transformations and Gamma-point MIC reconstruction.
-!> \note This code is less performant/more memory consuming than the methods in kpoint_methods.F
-!>       Use only when transformations are not the computational bottleneck.
+!> \note The real-space matrices are replicated on every rank, so these routines need more memory
+!>       than those of kpoint_methods.F.
 !> \par History
 !>       11.2025 created [Stepan Marek]
 !> \author Stepan Marek
