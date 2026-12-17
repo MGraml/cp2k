@@ -197,26 +197,30 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'add_current_kp'
 
-      INTEGER                                            :: handle, i, j, k
+      INTEGER                                            :: handle, i, ikp_local, j, k
       REAL(KIND=dp), DIMENSION(3)                        :: xkp
 
       CALL timeset(routineN, handle)
 
       ! Determine the offset xkp
       xkp(:) = sbe_env%kpoints%xkp(:, ikp) + sbe_env%xkp_shift(:)
+      ikp_local = ikp - sbe_env%kpoints%kp_dist(1, sbe_env%mepos) + 1
 
       ! Loop for cartesian directions
       DO k = 1, 3
          ! Get the k-derivative of the Hamiltonian, store it in the densmat workspace
          IF (sbe_env%grp_ready) THEN
-            CALL groups_to_kp(sbe_env%ham_zero_dk_grp(:, :, :, k, ispin, ikp - sbe_env%kpoints%kp_dist(1, sbe_env%mepos) + 1), &
-                              sbe_env%grp_phases, sbe_env%densmat_work(1, :, :))
+            ! ∂H0(k_t)/∂k_k = Σ_g e^(i a q_g) G_g(k), G_g summed over i R_k e^(2πi k·n_R) H0(R)
+            CALL groups_to_kp(sbe_env%ham_zero_dk_grp(:, :, :, k, ispin, ikp_local), sbe_env%grp_phases, &
+                              sbe_env%densmat_work(1, :, :))
          ELSE
+            ! ∂H0(k_t)/∂k_k = Σ_R i R_k e^(2πi k_t·n_R) H0(R), k_t = xkp
             CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), sbe_env%densmat_work(1, :, :), &
                           sbe_env%kpoints%index_to_cell, xkp, k, sbe_env%hmat, img_list=sbe_env%nonzero_img_ham_zero)
          END IF
 
-         ! Hamiltonian, inverted overlap and dipoles should be ready from the propagation
+         ! Hamiltonian, inverted overlap, dipoles and, with grp_ready, the group phases are ready from the last
+         ! update_kp_matrices at this k
          ! H * S^{-1} = densmat_work(3)
          CALL gemm_square(sbe_env%ham_zero_kp(ispin, :, :), "N", sbe_env%inv_overlap_kp(:, :), "N", &
                           sbe_env%densmat_work(3, :, :))

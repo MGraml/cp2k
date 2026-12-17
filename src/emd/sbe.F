@@ -508,7 +508,8 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Updates kpoint matrices based on the current value of field and vector potential
 !> \param sbe_env SBE Environment -- kpoint matrices are stored there
-!> \param ikp Current (global) kpoint index
+!> \param ikp Current (global) kpoint index; with grp_ready, one of this rank's kp_dist points, for which the
+!>        group sums are stored
 !> \param current_vector_opt Use this vector potential instead of the one in sbe_env (for staging)
 !> \param field_opt Use this E-field instead of the one in sbe_env (for staging)
 !> \param ispin_opt Only carry out calculations for this spin (concerns only H^0)
@@ -524,29 +525,24 @@ CONTAINS
       INTEGER                                            :: ikp_local, info, ispin, j, k, spin_high, &
                                                             spin_low
       REAL(KIND=dp)                                      :: shift_along_field
-      REAL(KIND=dp), DIMENSION(3)                        :: field, xkp_current
+      REAL(KIND=dp), DIMENSION(3)                        :: field, vector_potential, xkp_current
 
       ! Calculate the xkp based on equilibrium xkp and vector potential
       ! Save the shift for use with observables
       IF (PRESENT(current_vector_opt)) THEN
-         sbe_env%xkp_shift(:) = &
-            MATMUL(TRANSPOSE(sbe_env%hmat), current_vector_opt(:))/twopi
+         vector_potential(:) = current_vector_opt(:)
       ELSE
-         sbe_env%xkp_shift(:) = &
-            MATMUL(TRANSPOSE(sbe_env%hmat), sbe_env%vector_potential(:))/twopi
+         vector_potential(:) = sbe_env%vector_potential(:)
       END IF
+      sbe_env%xkp_shift(:) = MATMUL(TRANSPOSE(sbe_env%hmat), vector_potential(:))/twopi
       IF (sbe_env%grp_ready) THEN
-         ! a = p·A/(p·p) from the same A, for the group phases e^(i a q_g) (p·p absorbs the rounding of |p| = 1);
-         ! without a field p = 0, all images form one group at q = 0, and a stays 0
-         shift_along_field = 0.0_dp
+         ! a = p·A/(p·p) for the group phases e^(i a q_g) (p·p absorbs the rounding of |p| = 1); without a field
+         ! p = 0, all images form one group at q = 0, and a = 0
          IF (ANY(sbe_env%grp_direction /= 0.0_dp)) THEN
-            IF (PRESENT(current_vector_opt)) THEN
-               shift_along_field = DOT_PRODUCT(sbe_env%grp_direction, current_vector_opt)/ &
-                                   DOT_PRODUCT(sbe_env%grp_direction, sbe_env%grp_direction)
-            ELSE
-               shift_along_field = DOT_PRODUCT(sbe_env%grp_direction, sbe_env%vector_potential)/ &
-                                   DOT_PRODUCT(sbe_env%grp_direction, sbe_env%grp_direction)
-            END IF
+            shift_along_field = DOT_PRODUCT(sbe_env%grp_direction, vector_potential)/ &
+                                DOT_PRODUCT(sbe_env%grp_direction, sbe_env%grp_direction)
+         ELSE
+            shift_along_field = 0.0_dp
          END IF
          sbe_env%grp_phases(:) = CMPLX(COS(shift_along_field*sbe_env%grp_q), SIN(shift_along_field*sbe_env%grp_q), &
                                        KIND=dp)
@@ -565,8 +561,10 @@ CONTAINS
       ! Now, with the kpoint coordinate, calculate the matrices
       ! Start with overlap
       IF (sbe_env%grp_ready) THEN
+         ! S(k_t) = Σ_g e^(i a q_g) G_g(k)
          CALL groups_to_kp(sbe_env%overlap_grp(:, :, :, ikp_local), sbe_env%grp_phases, sbe_env%overlap_kp(:, :))
       ELSE
+         ! S(k_t) = Σ_R e^(2πi k_t·n_R) S(R), k_t = xkp_current
          CALL rs_to_kp(sbe_env%overlap_rs(1, :, :, :), sbe_env%overlap_kp(:, :), &
                        sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_overlap)
       END IF
@@ -582,8 +580,10 @@ CONTAINS
       DO j = 1, 3
          ! Moments
          IF (sbe_env%grp_ready) THEN
+            ! d_j(k_t) = Σ_g e^(i a q_g) G_g(k)
             CALL groups_to_kp(sbe_env%moments_grp(:, :, :, j, ikp_local), sbe_env%grp_phases, sbe_env%moments_kp(j, :, :))
          ELSE
+            ! d_j(k_t) = Σ_R e^(2πi k_t·n_R) d_j(R)
             CALL rs_to_kp(sbe_env%moments_rs(j, :, :, :), sbe_env%moments_kp(j, :, :), &
                           sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_moments)
          END IF
@@ -600,9 +600,11 @@ CONTAINS
       DO ispin = spin_low, spin_high
          ! Equilibrium Hamiltonian
          IF (sbe_env%grp_ready) THEN
+            ! H0(k_t) = Σ_g e^(i a q_g) G_g(k)
             CALL groups_to_kp(sbe_env%ham_zero_grp(:, :, :, ispin, ikp_local), sbe_env%grp_phases, &
                               sbe_env%ham_zero_kp(ispin, :, :))
          ELSE
+            ! H0(k_t) = Σ_R e^(2πi k_t·n_R) H0(R)
             CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), sbe_env%ham_zero_kp(ispin, :, :), &
                           sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_ham_zero)
          END IF
