@@ -75,6 +75,19 @@ MODULE sbe_types
       INTEGER, DIMENSION(:), ALLOCATABLE                 :: nonzero_img_overlap, &
                                                             nonzero_img_ham_zero, &
                                                             nonzero_img_moments
+      ! Image groups along the field (all fields on one line): partial Bloch sums per group, used when grp_ready
+      LOGICAL                                            :: grp_ready = .FALSE.
+      REAL(KIND=dp), DIMENSION(3)                        :: grp_direction = 0.0_dp ! unit vector of the field line
+      INTEGER, DIMENSION(:), ALLOCATABLE                 :: grp_images, & ! images of the three lists, sorted by q
+                                                            grp_first ! position of each group's first image, then n+1
+      REAL(KIND=dp), DIMENSION(:), ALLOCATABLE           :: grp_q ! distance of each group along the field
+      COMPLEX(KIND=dp), DIMENSION(:), ALLOCATABLE        :: grp_phases ! phase of each group at the current shift
+      ! Rows and columns first, so that each group's matrix is contiguous for groups_to_kp
+      COMPLEX(KIND=dp), DIMENSION(:, :, :, :), ALLOCATABLE :: overlap_grp ! d 3 : groups, d 4 : local kpoints
+      COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :), ALLOCATABLE :: moments_grp, & ! d 4 : direction, d 5 : local kpoints
+                                                                 ham_zero_grp ! d 4 : spins, d 5 : local kpoints
+      ! d 3 : groups, d 4 : direction of the derivative, d 5 : spins, d 6 : local kpoints
+      COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :, :), ALLOCATABLE :: ham_zero_dk_grp
       ! Propagation target - density matrix
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :), &
          ALLOCATABLE                                     :: densmat, &  ! d1 : spins, d2 : rows, d3 : cols, d4 : local kpoints
@@ -234,6 +247,10 @@ CONTAINS
       ! Empty until run_propagation_sbe lists each array once filled: the band structure transforms
       ! moments_rs before that, and an empty list gives its zero matrix
       ALLOCATE (sbe_env%nonzero_img_overlap(0), sbe_env%nonzero_img_ham_zero(0), sbe_env%nonzero_img_moments(0))
+      ! Empty until run_propagation_sbe builds the image groups, if it does
+      ALLOCATE (sbe_env%grp_images(0), sbe_env%grp_first(0), sbe_env%grp_q(0), sbe_env%grp_phases(0))
+      ALLOCATE (sbe_env%overlap_grp(0, 0, 0, 0), sbe_env%moments_grp(0, 0, 0, 0, 0), &
+                sbe_env%ham_zero_grp(0, 0, 0, 0, 0), sbe_env%ham_zero_dk_grp(0, 0, 0, 0, 0, 0))
 
       ! Allocate k-matrices
       ALLOCATE (sbe_env%overlap_kp(sbe_env%n_ao, sbe_env%n_ao), source=CMPLX(0.0, 0.0, KIND=dp))
@@ -341,6 +358,9 @@ CONTAINS
       DEALLOCATE (sbe_env%moments_rs)
       DEALLOCATE (sbe_env%nonzero_img_moments)
       DEALLOCATE (sbe_env%moments_kp)
+
+      DEALLOCATE (sbe_env%grp_images, sbe_env%grp_first, sbe_env%grp_q, sbe_env%grp_phases)
+      DEALLOCATE (sbe_env%overlap_grp, sbe_env%moments_grp, sbe_env%ham_zero_grp, sbe_env%ham_zero_dk_grp)
 
       DEALLOCATE (sbe_env%densmat)
       DEALLOCATE (sbe_env%densmat_next)

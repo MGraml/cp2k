@@ -23,13 +23,16 @@ MODULE sbe
    USE efield_utils,                    ONLY: make_field
    USE force_env_types,                 ONLY: force_env_get,&
                                               force_env_type
-   USE kinds,                           ONLY: dp
-   USE kpoint_k_r_trafo_simple,         ONLY: replicate_rs_matrices,&
+   USE kinds,                           ONLY: dp,&
+                                              int_8
+   USE kpoint_k_r_trafo_simple,         ONLY: groups_to_kp,&
+                                              replicate_rs_matrices,&
                                               rs_to_kp
    USE kpoint_types,                    ONLY: kpoint_type
    USE mathconstants,                   ONLY: twopi
    USE mathlib,                         ONLY: gemm_square,&
-                                              invcmat
+                                              invcmat,&
+                                              vector_product
    USE particle_types,                  ONLY: particle_type
    USE qs_energy_init,                  ONLY: qs_energies_init
    USE qs_environment_types,            ONLY: get_qs_env,&
@@ -52,6 +55,7 @@ MODULE sbe
                                               release_sbe_env,&
                                               sbe_env_type
    USE sbe_utils,                       ONLY: print_sbe_header_info
+   USE util,                            ONLY: sort
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
@@ -145,6 +149,9 @@ CONTAINS
       CALL get_nonzero_images(sbe_env%moments_rs, sbe_env%nonzero_img_moments)
       IF (unit_nr > 0) WRITE (unit_nr, "(A,T51,3I10)") " SBE| Mirror images summed for S, H0, dipoles", &
          SIZE(sbe_env%nonzero_img_overlap), SIZE(sbe_env%nonzero_img_ham_zero), SIZE(sbe_env%nonzero_img_moments)
+
+      ! After the lists and before the initial density, so that rho(0) and the propagation take the same path
+      CALL build_image_groups(sbe_env, unit_nr)
 
       ! Initialization of the density matrix
       ! Needs KS orbitals at full kp_dist -- need to get kpoint overlap and ham_zero
@@ -508,7 +515,9 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(3), OPTIONAL              :: current_vector_opt, field_opt
       INTEGER, INTENT(IN), OPTIONAL                      :: ispin_opt
 
-      INTEGER                                            :: info, ispin, j, k, spin_high, spin_low
+      INTEGER                                            :: ikp_local, info, ispin, j, k, spin_high, &
+                                                            spin_low
+      REAL(KIND=dp)                                      :: shift_along_field
       REAL(KIND=dp), DIMENSION(3)                        :: field, xkp_current
 
       ! Calculate the xkp based on equilibrium xkp and vector potential
@@ -520,6 +529,23 @@ CONTAINS
          sbe_env%xkp_shift(:) = &
             MATMUL(TRANSPOSE(sbe_env%hmat), sbe_env%vector_potential(:))/twopi
       END IF
+      IF (sbe_env%grp_ready) THEN
+         ! a = p·A/(p·p) from the same A, for the group phases e^(i a q_g) (p·p absorbs the rounding of |p| = 1);
+         ! without a field p = 0, all images form one group at q = 0, and a stays 0
+         shift_along_field = 0.0_dp
+         IF (ANY(sbe_env%grp_direction /= 0.0_dp)) THEN
+            IF (PRESENT(current_vector_opt)) THEN
+               shift_along_field = DOT_PRODUCT(sbe_env%grp_direction, current_vector_opt)/ &
+                                   DOT_PRODUCT(sbe_env%grp_direction, sbe_env%grp_direction)
+            ELSE
+               shift_along_field = DOT_PRODUCT(sbe_env%grp_direction, sbe_env%vector_potential)/ &
+                                   DOT_PRODUCT(sbe_env%grp_direction, sbe_env%grp_direction)
+            END IF
+         END IF
+         sbe_env%grp_phases(:) = CMPLX(COS(shift_along_field*sbe_env%grp_q), SIN(shift_along_field*sbe_env%grp_q), &
+                                       KIND=dp)
+      END IF
+      ikp_local = ikp - sbe_env%kpoints%kp_dist(1, sbe_env%mepos) + 1
 
       xkp_current(:) = sbe_env%kpoints%xkp(:, ikp) + sbe_env%xkp_shift(:)
 
@@ -532,8 +558,12 @@ CONTAINS
 
       ! Now, with the kpoint coordinate, calculate the matrices
       ! Start with overlap
-      CALL rs_to_kp(sbe_env%overlap_rs(1, :, :, :), sbe_env%overlap_kp(:, :), &
-                    sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_overlap)
+      IF (sbe_env%grp_ready) THEN
+         CALL groups_to_kp(sbe_env%overlap_grp(:, :, :, ikp_local), sbe_env%grp_phases, sbe_env%overlap_kp(:, :))
+      ELSE
+         CALL rs_to_kp(sbe_env%overlap_rs(1, :, :, :), sbe_env%overlap_kp(:, :), &
+                       sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_overlap)
+      END IF
 
       ! Calculate the inverse overlap
       sbe_env%inv_overlap_kp(:, :) = sbe_env%overlap_kp(:, :)
@@ -545,8 +575,12 @@ CONTAINS
       ! Continue with direction dependent operators
       DO j = 1, 3
          ! Moments
-         CALL rs_to_kp(sbe_env%moments_rs(j, :, :, :), sbe_env%moments_kp(j, :, :), &
-                       sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_moments)
+         IF (sbe_env%grp_ready) THEN
+            CALL groups_to_kp(sbe_env%moments_grp(:, :, :, j, ikp_local), sbe_env%grp_phases, sbe_env%moments_kp(j, :, :))
+         ELSE
+            CALL rs_to_kp(sbe_env%moments_rs(j, :, :, :), sbe_env%moments_kp(j, :, :), &
+                          sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_moments)
+         END IF
       END DO
 
       ! Continue with spin dependent operators
@@ -559,8 +593,13 @@ CONTAINS
       END IF
       DO ispin = spin_low, spin_high
          ! Equilibrium Hamiltonian
-         CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), sbe_env%ham_zero_kp(ispin, :, :), &
-                       sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_ham_zero)
+         IF (sbe_env%grp_ready) THEN
+            CALL groups_to_kp(sbe_env%ham_zero_grp(:, :, :, ispin, ikp_local), sbe_env%grp_phases, &
+                              sbe_env%ham_zero_kp(ispin, :, :))
+         ELSE
+            CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), sbe_env%ham_zero_kp(ispin, :, :), &
+                          sbe_env%kpoints%index_to_cell, xkp_current, img_list=sbe_env%nonzero_img_ham_zero)
+         END IF
          ! Purify the equilibrium Hamiltonian
          DO j = 1, sbe_env%n_ao
             DO k = 1, sbe_env%n_ao
@@ -687,4 +726,202 @@ CONTAINS
       ALLOCATE (images(COUNT(is_nonzero)))
       images(:) = PACK([(i_img, i_img=1, SIZE(array_rs, 4))], is_nonzero)
    END SUBROUTINE get_nonzero_images
+! **************************************************************************************************
+!> \brief Unit vector p of the line along which all electric fields point, if they share one
+!> \param sbe_env SBE environment
+!> \param direction p, by make_field's rule for each EFIELD section; zero without a field
+!> \param one_line Whether every EFIELD section, one of amplitude zero included, points along p or -p
+!> \date 12.2026
+!> \author Maximilian Graml
+!> \note A(t) starts at zero and is built only from make_field's fields (propagate_field and the RK4 stages of
+!>       propagate_density_at_kp), so with one_line it stays on the line of p up to rounding; a new source of A
+!>       has to enter this test.
+! **************************************************************************************************
+   SUBROUTINE get_field_direction(sbe_env, direction, one_line)
+      TYPE(sbe_env_type), INTENT(IN), POINTER            :: sbe_env
+      REAL(KIND=dp), DIMENSION(3), INTENT(OUT)           :: direction
+      LOGICAL, INTENT(OUT)                               :: one_line
+
+      INTEGER                                            :: i_field
+      REAL(KIND=dp), DIMENSION(3)                        :: polarisation
+
+      direction(:) = 0.0_dp
+      one_line = .TRUE.
+      ! Without apply_efield_field, SBE runs without a field, and efield_fields can be unassociated
+      IF (.NOT. sbe_env%dft_control%apply_efield_field) RETURN
+      DO i_field = 1, SIZE(sbe_env%dft_control%efield_fields)
+         polarisation(:) = sbe_env%dft_control%efield_fields(i_field)%efield%polarisation(1:3)
+         ! make_field's rule: a zero polarisation means (1, 1, 1)/3
+         IF (DOT_PRODUCT(polarisation, polarisation) == 0.0_dp) polarisation(:) = 1.0_dp/3.0_dp
+         polarisation(:) = polarisation(:)/NORM2(polarisation)
+         ! 64 eps: parallel or antiparallel up to the rounding of two normalised vectors
+         IF (i_field == 1) THEN
+            direction(:) = polarisation(:)
+         ELSE IF (NORM2(vector_product(polarisation, direction)) > 64.0_dp*EPSILON(1.0_dp)) THEN
+            one_line = .FALSE.
+         END IF
+      END DO
+   END SUBROUTINE get_field_direction
+
+! **************************************************************************************************
+!> \brief Groups the images by their distance q_R = p·R along the field line and stores, per local k-point,
+!>        the partial Bloch sums G_g(k) = Σ_{R∈g} e^(2πi k·n_R) X(R) of each group g, X = S, d_α, H0, ∂H0/∂k_α;
+!>        X(k + s) = Σ_g e^(i a q_g) G_g(k) then holds for a shift s along p, A = a p
+!> \param sbe_env SBE environment; grp_ready is set when the image groups are used
+!> \param unit_nr Output unit, positive on the rank that prints
+!> \date 12.2026
+!> \author Maximilian Graml
+!> \note The decision uses replicated data only, so all ranks take the same path.
+! **************************************************************************************************
+   SUBROUTINE build_image_groups(sbe_env, unit_nr)
+      TYPE(sbe_env_type), INTENT(INOUT), POINTER         :: sbe_env
+      INTEGER, INTENT(IN)                                :: unit_nr
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'build_image_groups'
+
+      INTEGER                                            :: first_img, handle, i_dir, i_grp, i_img, &
+                                                            ikp, ikp_local, ispin, last_img, &
+                                                            max_local_nkp, n_ao, n_grp, n_img
+      INTEGER(KIND=int_8)                                :: sum_bytes
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: group_start, order, union
+      LOGICAL                                            :: one_line
+      LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: in_union
+      REAL(KIND=dp)                                      :: max_cell, max_spread, min_gap, tol
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: q
+      REAL(KIND=dp), DIMENSION(3)                        :: cell_vector
+
+      CALL timeset(routineN, handle)
+      ! Steps:
+      !   1. Direction p of the field line
+      !   2. Distances q_R of the listed images along p, sorted and split into groups
+      !   3. Whether the groups pay and fit
+      !   4. Partial Bloch sums per local k-point, group and matrix
+      !   5. Output
+      n_ao = sbe_env%n_ao
+
+      ! 1. Direction p of the field line
+      CALL get_field_direction(sbe_env, sbe_env%grp_direction, one_line)
+
+      ! 2. Distances q_R of the listed images along p, sorted and split into groups
+      ! Union of the three image lists
+      ALLOCATE (in_union(sbe_env%n_images))
+      in_union(:) = .FALSE.
+      in_union(sbe_env%nonzero_img_overlap) = .TRUE.
+      in_union(sbe_env%nonzero_img_ham_zero) = .TRUE.
+      in_union(sbe_env%nonzero_img_moments) = .TRUE.
+      n_img = COUNT(in_union)
+      ALLOCATE (union(n_img), q(n_img), order(n_img), group_start(n_img + 1))
+      union(:) = PACK([(i_img, i_img=1, sbe_env%n_images)], in_union)
+      max_cell = 1.0_dp
+      DO i_img = 1, n_img
+         ! R = hmat n_R, q_R = p·R
+         cell_vector(:) = MATMUL(sbe_env%hmat, REAL(sbe_env%kpoints%index_to_cell(1:3, union(i_img)), KIND=dp))
+         q(i_img) = DOT_PRODUCT(sbe_env%grp_direction, cell_vector)
+         max_cell = MAX(max_cell, NORM2(cell_vector))
+      END DO
+      CALL sort(q, n_img, order)
+      ! 64 eps max(1, max |R|): the rounding of q_R grows with |R|; a tolerance too tight only splits equal q
+      ! into more groups (slower, still exact), one too loose would merge different q
+      tol = 64.0_dp*EPSILON(1.0_dp)*max_cell
+      ! A group ends where q exceeds the group's first q by more than tol, so no group is wider than tol
+      n_grp = 0
+      DO i_img = 1, n_img
+         IF (n_grp == 0) THEN
+            n_grp = 1
+            group_start(1) = 1
+         ELSE IF (q(i_img) - q(group_start(n_grp)) > tol) THEN
+            n_grp = n_grp + 1
+            group_start(n_grp) = i_img
+         END IF
+      END DO
+      group_start(n_grp + 1) = n_img + 1
+      max_spread = 0.0_dp
+      min_gap = 0.0_dp
+      DO i_grp = 1, n_grp
+         max_spread = MAX(max_spread, 0.5_dp*(q(group_start(i_grp + 1) - 1) - q(group_start(i_grp))))
+         IF (i_grp > 1) THEN
+            IF (i_grp == 2) min_gap = q(group_start(2)) - q(group_start(2) - 1)
+            min_gap = MIN(min_gap, q(group_start(i_grp)) - q(group_start(i_grp) - 1))
+         END IF
+      END DO
+
+      ! 3. Whether the groups pay and fit
+      max_local_nkp = MAXVAL(sbe_env%kpoints%kp_dist(2, :) - sbe_env%kpoints%kp_dist(1, :) + 1)
+      ! 16 bytes per element; S, d_x,y,z and per spin H0 and ∂H0/∂k_x,y,z
+      sum_bytes = 16_int_8*INT(n_ao, int_8)**2*n_grp*(4 + 4*sbe_env%n_spin)*max_local_nkp
+      ! 4 n_grp <= n_img: a group term costs about two image terms, so the groups gain at least about 2x;
+      ! 2^30 bytes per rank: a cap on top of the replicated real-space arrays
+      sbe_env%grp_ready = one_line .AND. 4*n_grp <= n_img .AND. sum_bytes <= 2_int_8**30
+
+      ! 4. Partial Bloch sums per local k-point, group and matrix
+      IF (sbe_env%grp_ready) THEN
+         DEALLOCATE (sbe_env%grp_images, sbe_env%grp_first, sbe_env%grp_q, sbe_env%grp_phases)
+         ALLOCATE (sbe_env%grp_images(n_img), sbe_env%grp_first(n_grp + 1), sbe_env%grp_q(n_grp), &
+                   sbe_env%grp_phases(n_grp))
+         sbe_env%grp_images(:) = union(order)
+         sbe_env%grp_first(:) = group_start(1:n_grp + 1)
+         DO i_grp = 1, n_grp
+            ! q_g at the middle of the group
+            sbe_env%grp_q(i_grp) = 0.5_dp*(q(group_start(i_grp)) + q(group_start(i_grp + 1) - 1))
+         END DO
+         sbe_env%grp_phases(:) = CMPLX(1.0_dp, 0.0_dp, KIND=dp)
+         DEALLOCATE (sbe_env%overlap_grp, sbe_env%moments_grp, sbe_env%ham_zero_grp, sbe_env%ham_zero_dk_grp)
+         ALLOCATE (sbe_env%overlap_grp(n_ao, n_ao, n_grp, sbe_env%local_nkp), &
+                   sbe_env%moments_grp(n_ao, n_ao, n_grp, 3, sbe_env%local_nkp), &
+                   sbe_env%ham_zero_grp(n_ao, n_ao, n_grp, sbe_env%n_spin, sbe_env%local_nkp), &
+                   sbe_env%ham_zero_dk_grp(n_ao, n_ao, n_grp, 3, sbe_env%n_spin, sbe_env%local_nkp))
+         DO ikp = sbe_env%kpoints%kp_dist(1, sbe_env%mepos), sbe_env%kpoints%kp_dist(2, sbe_env%mepos)
+            ikp_local = ikp - sbe_env%kpoints%kp_dist(1, sbe_env%mepos) + 1
+            DO i_grp = 1, n_grp
+               first_img = sbe_env%grp_first(i_grp)
+               last_img = sbe_env%grp_first(i_grp + 1) - 1
+               ! G_g(k) = Σ_{R∈g} e^(2πi k·n_R) X(R) at the unshifted k
+               CALL rs_to_kp(sbe_env%overlap_rs(1, :, :, :), sbe_env%overlap_grp(:, :, i_grp, ikp_local), &
+                             sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
+                             img_list=sbe_env%grp_images(first_img:last_img))
+               DO i_dir = 1, 3
+                  CALL rs_to_kp(sbe_env%moments_rs(i_dir, :, :, :), sbe_env%moments_grp(:, :, i_grp, i_dir, ikp_local), &
+                                sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
+                                img_list=sbe_env%grp_images(first_img:last_img))
+               END DO
+               DO ispin = 1, sbe_env%n_spin
+                  CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), &
+                                sbe_env%ham_zero_grp(:, :, i_grp, ispin, ikp_local), &
+                                sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), &
+                                img_list=sbe_env%grp_images(first_img:last_img))
+                  DO i_dir = 1, 3
+                     CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), &
+                                   sbe_env%ham_zero_dk_grp(:, :, i_grp, i_dir, ispin, ikp_local), &
+                                   sbe_env%kpoints%index_to_cell, sbe_env%kpoints%xkp(:, ikp), i_dir, sbe_env%hmat, &
+                                   img_list=sbe_env%grp_images(first_img:last_img))
+                  END DO
+               END DO
+            END DO
+         END DO
+      END IF
+
+      ! 5. Output
+      IF (unit_nr > 0) THEN
+         IF (sbe_env%grp_ready) THEN
+            WRITE (unit_nr, "(A,T61,2I10)") " SBE| Image groups along the field, images summed", n_grp, n_img
+            WRITE (unit_nr, "(A,T71,F10.3)") " SBE| Memory per rank for image group sums [GiB]", &
+               REAL(sum_bytes, KIND=dp)/(1024.0_dp**3)
+            WRITE (unit_nr, "(A,T70,ES11.3)") " SBE| Grouping tolerance [bohr]", tol
+            IF (n_grp > 1) WRITE (unit_nr, "(A,T59,2ES11.3)") &
+               " SBE| Largest q spread in a group, smallest gap [bohr]", max_spread, min_gap
+         ELSE
+            WRITE (unit_nr, "(A,T61,2I10)") " SBE| Image groups along the field, images summed", 0, n_img
+            IF (.NOT. one_line) THEN
+               WRITE (unit_nr, "(A)") " SBE| Image groups not used: fields in several directions"
+            ELSE IF (4*n_grp > n_img) THEN
+               WRITE (unit_nr, "(A)") " SBE| Image groups not used: too few images per group"
+            ELSE
+               WRITE (unit_nr, "(A)") " SBE| Image groups not used: memory above 1 GiB per rank"
+            END IF
+         END IF
+      END IF
+
+      DEALLOCATE (in_union, union, q, order, group_start)
+      CALL timestop(handle)
+   END SUBROUTINE build_image_groups
 END MODULE sbe

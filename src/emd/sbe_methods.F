@@ -12,7 +12,8 @@
 MODULE sbe_methods
    USE efield_utils,                    ONLY: make_field
    USE kinds,                           ONLY: dp
-   USE kpoint_k_r_trafo_simple,         ONLY: rs_to_kp
+   USE kpoint_k_r_trafo_simple,         ONLY: groups_to_kp,&
+                                              rs_to_kp
    USE mathlib,                         ONLY: gemm_square
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
@@ -207,8 +208,13 @@ CONTAINS
       ! Loop for cartesian directions
       DO k = 1, 3
          ! Get the k-derivative of the Hamiltonian, store it in the densmat workspace
-         CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), sbe_env%densmat_work(1, :, :), &
-                       sbe_env%kpoints%index_to_cell, xkp, k, sbe_env%hmat, img_list=sbe_env%nonzero_img_ham_zero)
+         IF (sbe_env%grp_ready) THEN
+            CALL groups_to_kp(sbe_env%ham_zero_dk_grp(:, :, :, k, ispin, ikp - sbe_env%kpoints%kp_dist(1, sbe_env%mepos) + 1), &
+                              sbe_env%grp_phases, sbe_env%densmat_work(1, :, :))
+         ELSE
+            CALL rs_to_kp(sbe_env%ham_zero_rs(ispin, :, :, :), sbe_env%densmat_work(1, :, :), &
+                          sbe_env%kpoints%index_to_cell, xkp, k, sbe_env%hmat, img_list=sbe_env%nonzero_img_ham_zero)
+         END IF
 
          ! Hamiltonian, inverted overlap and dipoles should be ready from the propagation
          ! H * S^{-1} = densmat_work(3)
