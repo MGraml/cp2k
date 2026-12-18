@@ -54,8 +54,10 @@ $\tfrac{1}{2}[H^0_{\mu\nu}(\vec{R}) + H^0_{\nu\mu}(-\vec{R})]$. Then $H^0(\vec{k
 derivative $\partial H^0/\partial \vec{k}$, which enters the current, are Hermitian, and the current
 has no imaginary part beyond rounding. The output reports the largest
 $|H^0_{\nu\mu}(-\vec{R}) - H^0_{\mu\nu}(\vec{R})|$ before symmetrising and warns when it exceeds
-$10^{-6}$ of the largest element of $H^0$; a defect that large points to an $H^0$ of another system,
-such as a restart Hamiltonian file written for another cell.
+$10^{-6}$ times the largest $|H^0_{\mu\nu}(\vec{R})|$. A difference that large in an $H^0$ read from
+the [RESTART_HAM](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.PRINT.RESTART_HAM) file can mean
+that its images belong to other cells, which the file's check of cell and atoms does not cover;
+removing the file makes SBE run the SCF again.
 
 The interactions are included only on a simple phenomenological level via band
 [dephasing time](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.STRONG_FIELD_PROPAGATION_IN_SOLIDS.DEPHASING_TIME)
