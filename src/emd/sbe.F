@@ -74,6 +74,9 @@ MODULE sbe
    ! one spin those sums take 128 n_grp n_ao^2 bytes per k-point against the store's 112 n_ao^2 + 8 n_ao, so under
    ! the same cap the store fits whenever the groups do
    INTEGER(KIND=int_8), PARAMETER, PRIVATE :: max_kp_store_bytes = max_group_sum_bytes
+   ! Largest |H0(-R)^T - H0(R)| relative to the largest |H0| before SBE warns: far above the noise of QS's H0
+   ! (2e-9 with RI-HFX), far below the defect of an H0 that belongs to another cell
+   REAL(KIND=dp), PARAMETER, PRIVATE :: warn_ham_zero_defect = 1.0E-6_dp
 
    PUBLIC :: run_propagation_sbe
 
@@ -128,6 +131,13 @@ CONTAINS
       CALL symmetrize_rs_images(sbe_env%ham_zero_rs, sbe_env%kpoints, max_ham_zero_defect)
       IF (unit_nr > 0) WRITE (unit_nr, "(A,T59,ES22.3)") " SBE| Largest |H0(-R)^T - H0(R)| before symmetrising [Ha]", &
          max_ham_zero_defect
+      ! A defect that large points to an H0 of another cell, such as one read from another system's file
+      IF (max_ham_zero_defect > warn_ham_zero_defect*MAXVAL(ABS(sbe_env%ham_zero_rs))) THEN
+         CALL cp_warn(__LOCATION__, &
+                      "The largest |H0(-R)^T - H0(R)| exceeds 1e-6 times the largest element of H0, far above "// &
+                      "numerical noise. SBE continues with the symmetrised H0. If H0 was read from the restart "// &
+                      "Hamiltonian file, check that the file belongs to this system and cell.")
+      END IF
       CALL get_nonzero_images(sbe_env%ham_zero_rs, sbe_env%nonzero_img_ham_zero)
 
       ! Distribute the S matrix

@@ -53,7 +53,9 @@ accuracy, so before the propagation each image cell $\vec{R}$ gets
 $\tfrac{1}{2}[H^0_{\mu\nu}(\vec{R}) + H^0_{\nu\mu}(-\vec{R})]$. Then $H^0(\vec{k})$ and its
 derivative $\partial H^0/\partial \vec{k}$, which enters the current, are Hermitian, and the current
 has no imaginary part beyond rounding. The output reports the largest
-$|H^0_{\nu\mu}(-\vec{R}) - H^0_{\mu\nu}(\vec{R})|$ before symmetrising.
+$|H^0_{\nu\mu}(-\vec{R}) - H^0_{\mu\nu}(\vec{R})|$ before symmetrising and warns when it exceeds
+$10^{-6}$ of the largest element of $H^0$; a defect that large points to an $H^0$ of another system,
+such as a restart Hamiltonian file written for another cell.
 
 The interactions are included only on a simple phenomenological level via band
 [dephasing time](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.STRONG_FIELD_PROPAGATION_IN_SOLIDS.DEPHASING_TIME)
