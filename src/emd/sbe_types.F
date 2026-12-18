@@ -94,6 +94,16 @@ MODULE sbe_types
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :), ALLOCATABLE :: ham_zero_grp
       ! d 3 : groups, d 4 : direction of the derivative, d 5 : spins, d 6 : local kpoints
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :, :), ALLOCATABLE :: ham_zero_dk_grp
+      ! Matrices of the final RK4 update per local kpoint, restored at stage 1 of the next step when the vector
+      ! potential is unchanged; one spin only, used when store_ready
+      LOGICAL                                            :: store_ready = .FALSE.
+      LOGICAL, DIMENSION(:), ALLOCATABLE                 :: store_valid ! slot written, d 1 : local kpoints
+      REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: store_vector_potential ! key A, d 2 : local kpoints
+      ! d 1 : rows, d 2 : cols, d 3 : local kpoints
+      COMPLEX(KIND=dp), DIMENSION(:, :, :), ALLOCATABLE  :: overlap_store, inv_overlap_store, ham_zero_store, &
+                                                            eigvectors_store
+      COMPLEX(KIND=dp), DIMENSION(:, :, :, :), ALLOCATABLE :: moments_store ! d 1 : direction, d 4 : local kpoints
+      REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: eigvals_store ! d 1 : states, d 2 : local kpoints
       ! Propagation target - density matrix
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :), &
          ALLOCATABLE                                     :: densmat, &  ! d1 : spins, d2 : rows, d3 : cols, d4 : local kpoints
@@ -257,6 +267,10 @@ CONTAINS
       ALLOCATE (sbe_env%grp_images(0), sbe_env%grp_first(0), sbe_env%grp_q(0), sbe_env%grp_phases(0))
       ALLOCATE (sbe_env%overlap_grp(0, 0, 0, 0), sbe_env%moments_grp(0, 0, 0, 0, 0), &
                 sbe_env%ham_zero_grp(0, 0, 0, 0, 0), sbe_env%ham_zero_dk_grp(0, 0, 0, 0, 0, 0))
+      ! Empty until run_propagation_sbe sets up the store, if it does
+      ALLOCATE (sbe_env%store_valid(0), sbe_env%store_vector_potential(3, 0), sbe_env%overlap_store(0, 0, 0), &
+                sbe_env%inv_overlap_store(0, 0, 0), sbe_env%ham_zero_store(0, 0, 0), sbe_env%eigvectors_store(0, 0, 0), &
+                sbe_env%moments_store(3, 0, 0, 0), sbe_env%eigvals_store(0, 0))
 
       ! Allocate k-matrices
       ALLOCATE (sbe_env%overlap_kp(sbe_env%n_ao, sbe_env%n_ao), source=CMPLX(0.0, 0.0, KIND=dp))
@@ -367,6 +381,8 @@ CONTAINS
 
       DEALLOCATE (sbe_env%grp_images, sbe_env%grp_first, sbe_env%grp_q, sbe_env%grp_phases)
       DEALLOCATE (sbe_env%overlap_grp, sbe_env%moments_grp, sbe_env%ham_zero_grp, sbe_env%ham_zero_dk_grp)
+      DEALLOCATE (sbe_env%store_valid, sbe_env%store_vector_potential, sbe_env%overlap_store, sbe_env%inv_overlap_store, &
+                  sbe_env%ham_zero_store, sbe_env%eigvectors_store, sbe_env%moments_store, sbe_env%eigvals_store)
 
       DEALLOCATE (sbe_env%densmat)
       DEALLOCATE (sbe_env%densmat_next)
