@@ -94,11 +94,11 @@ MODULE sbe_types
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :), ALLOCATABLE :: ham_zero_grp
       ! d 3 : groups, d 4 : direction of the derivative, d 5 : spins, d 6 : local kpoints
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :, :, :), ALLOCATABLE :: ham_zero_dk_grp
-      ! Matrices of the final RK4 update per local kpoint, restored at stage 1 of the next step when the vector
-      ! potential is unchanged; one spin only, used when store_ready
+      ! Matrices of the update at the end of each RK4 step per local kpoint, restored for the k1 term of the next
+      ! step when the vector potential is unchanged; one spin only, used when store_ready
       LOGICAL                                            :: store_ready = .FALSE.
       LOGICAL, DIMENSION(:), ALLOCATABLE                 :: store_valid ! slot written, d 1 : local kpoints
-      REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: store_vector_potential ! key A, d 2 : local kpoints
+      REAL(KIND=dp), DIMENSION(:, :), ALLOCATABLE        :: store_vector_potential ! key A, d 1 : direction, d 2 : local kpoints
       ! d 1 : rows, d 2 : cols, d 3 : local kpoints
       COMPLEX(KIND=dp), DIMENSION(:, :, :), ALLOCATABLE  :: overlap_store, inv_overlap_store, ham_zero_store, &
                                                             eigvectors_store
