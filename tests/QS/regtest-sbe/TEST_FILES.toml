@@ -19,7 +19,8 @@
 "graphene_strong.inp"            = [
   {matcher = "SBE_GRAPHENE_CURR_X", tol = 1e-3, ref = 0.32882235E+000},
   {matcher = "SBE_GRAPHENE_OCC", tol = 3e-3, ref = 0.19702683E+000},
-  {matcher = "SBE_IMAGE_GROUPS", tol = 0.9, ref = 29}
+  {matcher = "SBE_IMAGE_GROUPS", tol = 0.9, ref = 29},
+  {matcher = "SBE_KP_KEPT", tol = 1e-10, ref = 16}
 ]
 "graphene_strong_two_fields.inp" = [
   {matcher = "SBE_GRAPHENE_CURR_X", tol = 1e-3, ref = 0.32882235E+000},
@@ -29,7 +30,8 @@
 "graphene_strong_uks.inp"        = [
   {matcher = "SBE_GRAPHENE_CURR_X", tol = 1e-3, ref = 0.98077608E-001},
   {matcher = "SBE_GRAPHENE_OCC_B", tol = 3e-3, ref = 0.22100849E+000},
-  {matcher = "SBE_IMAGE_GROUPS", tol = 0.9, ref = 29}
+  {matcher = "SBE_IMAGE_GROUPS", tol = 0.9, ref = 29},
+  {matcher = "SBE_KP_KEPT", tol = 1e-10, ref = 0}
 ]
 "graphene_nofield.inp"           = [
   {matcher = "SBE_GRAPHENE_K_OCC", tol = 1e-10, ref = 0.0},

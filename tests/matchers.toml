@@ -1424,6 +1424,13 @@ pattern = 'SBE\| Number of image groups'
 column  = 6
 regex   = true
 
+# k-points whose matrices an SBE run keeps between time steps, 0 when it keeps none.
+[SBE_KP_KEPT]
+class   = 'GenericMatcher'
+pattern = 'SBE\| Number of k-points with matrices kept'
+column  = 10
+regex   = true
+
 # Re j_x of an SBE run on graphene at 0.2 fs, along the field of the strong-field decks.
 [SBE_GRAPHENE_CURR_X]
 class   = 'GenericMatcher'
