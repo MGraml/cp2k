@@ -93,7 +93,7 @@ CONTAINS
       INTEGER                                            :: handle, i, i_local, i_step, j, unit_nr
       LOGICAL                                            :: do_band_occs, do_current_induced_output, &
                                                             do_current_output, do_info, do_kp_occs
-      REAL(KIND=dp)                                      :: h0_mirror_defect, max_buffer
+      REAL(KIND=dp)                                      :: max_buffer, max_ham_zero_defect
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: local_eigvals
       REAL(KIND=dp), DIMENSION(:, :, :), POINTER         :: global_eigvals
       TYPE(cp_logger_type), POINTER                      :: logger
@@ -122,10 +122,12 @@ CONTAINS
       ! Read restart file if it exists, run scf otherwise
       ! Calculates and distributes the equilibrium Hamiltonian
       CALL read_restart_or_run_scf(sbe_env, qs_env)
-      ! H0(-R)^T = H0(R) holds only to the accuracy of QS's H0; enforced here, H0(k) and dH0/dk are Hermitian
-      CALL symmetrize_rs_images(sbe_env%ham_zero_rs, sbe_env%kpoints, h0_mirror_defect)
-      IF (unit_nr > 0) WRITE (unit_nr, "(A,T59,ES22.3)") " SBE| Largest H0 mirror defect symmetrised [Ha]", &
-         h0_mirror_defect
+      ! QS stores the same-atom blocks of H0 at R and -R separately (replicate_rs_matrices mirrors only cross-atom
+      ! blocks), so H0(-R)^T = H0(R) holds only to their accuracy; symmetrised before the image lists and every
+      ! reader of H0(R), so that H0(k) and ∂H0/∂k are Hermitian up to rounding
+      CALL symmetrize_rs_images(sbe_env%ham_zero_rs, sbe_env%kpoints, max_ham_zero_defect)
+      IF (unit_nr > 0) WRITE (unit_nr, "(A,T59,ES22.3)") " SBE| Largest |H0(-R)^T - H0(R)| before symmetrising [Ha]", &
+         max_ham_zero_defect
       CALL get_nonzero_images(sbe_env%ham_zero_rs, sbe_env%nonzero_img_ham_zero)
 
       ! Distribute the S matrix
@@ -841,26 +843,25 @@ CONTAINS
    END SUBROUTINE get_nonzero_images
 
 ! **************************************************************************************************
-!> \brief Symmetrises a replicated real-space array over each image pair, X_sym(R) = ½[X(R) + X(-R)^T], so that
-!>        X_sym(k) = Σ_R e^(i k·R) X_sym(R) is the Hermitian half of X(k), and ∂X_sym(k)/∂k the Hermitian half
-!>        of ∂X(k)/∂k
-!> \param array_rs Real-space array, dim 1 : spin, dim 2 : rows, dim 3 : cols, dim 4 : images; symmetrised in place
-!> \param kpoints Kpoint environment whose index_to_cell and cell_to_index label the images of array_rs
-!> \param max_defect max |X(-R)^T - X(R)| over all spins, elements and images, before the step
+!> \brief Symmetrises a replicated real-space array over each image pair, X_sym,μν(R) = ½[X_μν(R) + X_νμ(-R)], so
+!>        that X_sym,μν(k) = ½[X_μν(k) + X*_νμ(k)] for X(k) = Σ_R e^(2πi k·n_R) X(R), and the same for ∂/∂k_α
+!> \param array_rs Real-space array X, dim 1 : spin, dim 2 : rows μ, dim 3 : cols ν, dim 4 : images R; symmetrised
+!> \param kpoints Kpoint environment whose index_to_cell (n_R) and cell_to_index label the images of array_rs
+!> \param max_defect max over spins, μν and R of |X_νμ(-R) - X_μν(R)|, on entry
 !> \date 12.2026
 !> \author Maximilian Graml
-!> \note update_kp_matrices takes the Hermitian half of H0(k) but not of the k-derivative the current
-!>       reads, so an H0(R) that misses X(-R)^T = X(R) gives the current an imaginary part.
+!> \note With X = H0 at its one call: update_kp_matrices takes the Hermitian part of H0(k), add_current_kp uses
+!>       ∂H0/∂k_α as summed, so an H0(R) whose H0_νμ(-R) differs from H0_μν(R) gives the current an imaginary part.
 ! **************************************************************************************************
    SUBROUTINE symmetrize_rs_images(array_rs, kpoints, max_defect)
       REAL(KIND=dp), DIMENSION(:, :, :, :), &
          INTENT(INOUT)                                   :: array_rs
-      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(kpoint_type), INTENT(IN), POINTER             :: kpoints
       REAL(KIND=dp), INTENT(OUT)                         :: max_defect
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'symmetrize_rs_images'
 
-      INTEGER                                            :: handle, i_img, i_mirror, i_spin
+      INTEGER                                            :: handle, i_img, i_mirror, ispin
       INTEGER, DIMENSION(3)                              :: cell
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: x_sym
 
@@ -870,28 +871,27 @@ CONTAINS
       ALLOCATE (x_sym(SIZE(array_rs, 2), SIZE(array_rs, 3)))
       DO i_img = 1, SIZE(array_rs, 4)
          cell(:) = kpoints%index_to_cell(1:3, i_img)
-         i_mirror = 0
-         IF (ALL(-cell >= LBOUND(kpoints%cell_to_index)) .AND. ALL(-cell <= UBOUND(kpoints%cell_to_index))) THEN
-            i_mirror = kpoints%cell_to_index(-cell(1), -cell(2), -cell(3))
-         END IF
-         ! A half-symmetrised array would leave X(k) non-Hermitian
+         ! cell_to_index spans -n_R for every n_R it holds; 0 marks a cell without an image
+         i_mirror = kpoints%cell_to_index(-cell(1), -cell(2), -cell(3))
+         ! A half-symmetrised array would leave X(k) and ∂X/∂k non-Hermitian
          IF (i_mirror == 0) THEN
             CALL cp_abort(__LOCATION__, &
-                          "SBE found no image for the cell -R of R = ("// &
+                          "SBE cannot symmetrise a real-space matrix over R and -R: the image cell -R of the cell ("// &
                           TRIM(ADJUSTL(cp_to_string(cell(1))))//", "// &
                           TRIM(ADJUSTL(cp_to_string(cell(2))))//", "// &
-                          TRIM(ADJUSTL(cp_to_string(cell(3))))//"), so H0(k) cannot be made Hermitian. "// &
-                          "The neighbour list should hold both cells; please report this input.")
+                          TRIM(ADJUSTL(cp_to_string(cell(3))))//"), in cell vectors, is missing. "// &
+                          "The neighbour list holds both cells of each pair, so this is a bug; please report it.")
          END IF
          ! Each pair once; R = 0 is its own mirror
          IF (i_mirror < i_img) CYCLE
-         DO i_spin = 1, SIZE(array_rs, 1)
-            max_defect = MAX(max_defect, MAXVAL(ABS(TRANSPOSE(array_rs(i_spin, :, :, i_mirror)) - &
-                                                    array_rs(i_spin, :, :, i_img))))
-            ! X_sym(R) = ½[X(R) + X(-R)^T], X_sym(-R) = X_sym(R)^T
-            x_sym(:, :) = 0.5_dp*(array_rs(i_spin, :, :, i_img) + TRANSPOSE(array_rs(i_spin, :, :, i_mirror)))
-            array_rs(i_spin, :, :, i_img) = x_sym(:, :)
-            array_rs(i_spin, :, :, i_mirror) = TRANSPOSE(x_sym(:, :))
+         DO ispin = 1, SIZE(array_rs, 1)
+            ! max_defect = max(max_defect, max_μν |X_νμ(-R) - X_μν(R)|)
+            max_defect = MAX(max_defect, MAXVAL(ABS(TRANSPOSE(array_rs(ispin, :, :, i_mirror)) - &
+                                                    array_rs(ispin, :, :, i_img))))
+            ! X_sym,μν(R) = ½[X_μν(R) + X_νμ(-R)], X_sym,μν(-R) = X_sym,νμ(R)
+            x_sym(:, :) = 0.5_dp*(array_rs(ispin, :, :, i_img) + TRANSPOSE(array_rs(ispin, :, :, i_mirror)))
+            array_rs(ispin, :, :, i_img) = x_sym(:, :)
+            array_rs(ispin, :, :, i_mirror) = TRANSPOSE(x_sym(:, :))
          END DO
       END DO
       DEALLOCATE (x_sym)
