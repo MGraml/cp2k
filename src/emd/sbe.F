@@ -620,14 +620,31 @@ CONTAINS
          ! Overwrite the original Hamiltonian
          sbe_env%ham_zero_kp(ispin, :, :) = sbe_env%ham_kp(ispin, :, :)
          ! ham_zero_kp is now manifestly Hermitian
-         ! With moments in place, construct the effective Hamiltonian
-         ! ham_kp already contains ham_zero_kp
-         DO j = 1, 3
-            sbe_env%ham_kp(ispin, :, :) = sbe_env%ham_kp(ispin, :, :) + &
-                                          field(j)*sbe_env%moments_kp(j, :, :)
-         END DO
+         CALL build_ham_kp(sbe_env, field, ispin)
       END DO
    END SUBROUTINE update_kp_matrices
+! **************************************************************************************************
+!> \brief Builds the Hamiltonian at the current k-point from H0 and the field,
+!>        H_μν(k_t) = H0_μν(k_t) + Σ_j E_j d_j,μν(k_t), j = x, y, z
+!> \param sbe_env SBE environment; reads ham_zero_kp and moments_kp, sets ham_kp
+!> \param field Electric field E
+!> \param ispin Spin of H0 and H
+!> \date 12.2026
+!> \author Maximilian Graml
+! **************************************************************************************************
+   SUBROUTINE build_ham_kp(sbe_env, field, ispin)
+      TYPE(sbe_env_type), INTENT(INOUT), POINTER         :: sbe_env
+      REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: field
+      INTEGER, INTENT(IN)                                :: ispin
+
+      INTEGER                                            :: j
+
+      sbe_env%ham_kp(ispin, :, :) = sbe_env%ham_zero_kp(ispin, :, :)
+      DO j = 1, 3
+         sbe_env%ham_kp(ispin, :, :) = sbe_env%ham_kp(ispin, :, :) + &
+                                       field(j)*sbe_env%moments_kp(j, :, :)
+      END DO
+   END SUBROUTINE build_ham_kp
 ! **************************************************************************************************
 !> \brief Either reads RS Hamiltonian from restart file or runs scf
 !> \param sbe_env SBE environment
