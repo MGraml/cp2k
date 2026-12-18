@@ -92,11 +92,13 @@ of groups, or why they are not used: EFIELD sections whose
 amplitude zero included; too few image cells per group; or more stored sums per MPI rank than the
 cap the output names.
 
-With one spin, the overlap, its inverse, the dipoles, $H^0$ and its eigenpairs at the end of a time
-step are kept for each $\vec{k}$ point, since the first stage of the next step needs them at the
-same $\vec{A}$; only $H^0$ plus the field term is built again there. This saves one of the five
-evaluations per step and leaves the results unchanged. The output reports the number of $\vec{k}$
-points kept, or why none are: two spins, or more kept matrices per MPI rank than the cap it names.
+With one spin, the overlap matrix, its inverse, the dipole matrices, $H^0$ and its bands and band
+energies at the end of a time step are kept for each $\vec{k}$ point, since the first stage of the
+next step needs them at the same $\vec{A}$; only the sum of $H^0(\vec{k}_t)$ and
+$\vec{E}(t)\cdot\vec{d}(\vec{k}_t)$ is formed again there. Keeping them saves one of the five
+evaluations of these matrices per step (four RK4 stages and one at the end of the step) and leaves
+the results unchanged. The output reports the number of $\vec{k}$ points kept, or why none are: two
+spins, or more kept matrices per MPI rank than the cap the output names.
 
 The output of the propagation is now done via time-dependent observables, namely
 
