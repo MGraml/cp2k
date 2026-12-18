@@ -69,9 +69,10 @@ MODULE sbe
    ! Bytes of stored group sums per rank: they come on top of the replicated real-space arrays, so above the
    ! cap a run that fits with image sums could run out of memory
    INTEGER(KIND=int_8), PARAMETER, PRIVATE :: max_group_sum_bytes = 2_int_8**30
-   ! Bytes of kept k-point matrices per rank: with image groups the store always fits, since their sums take
-   ! 128 n_grp n_ao² bytes per k-point against its 112 n_ao² + 8 n_ao, so the cap bites only without groups
-   INTEGER(KIND=int_8), PARAMETER, PRIVATE :: max_kp_store_bytes = 2_int_8**30
+   ! Bytes of kept k-point matrices per rank, on top of the replicated real-space arrays as the group sums are; with
+   ! one spin those sums take 128 n_grp n_ao^2 bytes per k-point against the store's 112 n_ao^2 + 8 n_ao, so under
+   ! the same cap the store fits whenever the groups do
+   INTEGER(KIND=int_8), PARAMETER, PRIVATE :: max_kp_store_bytes = max_group_sum_bytes
 
    PUBLIC :: run_propagation_sbe
 
@@ -290,7 +291,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'propagate_local_kp'
 
       INTEGER                                            :: handle, ikp, ikp_local, ispin, k
-      LOGICAL                                            :: kept
+      LOGICAL                                            :: slot_hit
       REAL(KIND=dp)                                      :: buffer
 
       CALL timeset(routineN, handle)
@@ -308,16 +309,20 @@ CONTAINS
             ! Set the matrices to the current field
             ! If there is more than one spin species
             ! All spinless matrices are updated, only the ispin matrices are updated
-            ! A slot holds the matrices of (k-point, A) alone: H0, S and d in real space, their image lists and
-            ! group sums, the cell and the k-points stay fixed for the run, and a writer of any of them must clear
-            ! store_valid. The test is nested, since .AND. need not short-circuit and the store is empty when unused
-            kept = .FALSE.
+            ! A slot holds the matrices of (k-point, A) alone: H0, S and d in real space, their image lists and group
+            ! sums, the cell and the k-points stay fixed for the run; a writer of any of them must clear store_valid
             IF (sbe_env%store_ready) THEN
+               ! Nested, since .AND. need not short-circuit and store_valid is empty when the store is unused
                IF (sbe_env%store_valid(ikp_local)) THEN
-                  kept = ALL(sbe_env%store_vector_potential(:, ikp_local) == sbe_env%vector_potential(:))
+                  ! Bitwise: the slot was keyed on vector_potential_next, which the time loop copies to vector_potential
+                  slot_hit = ALL(sbe_env%store_vector_potential(:, ikp_local) == sbe_env%vector_potential(:))
+               ELSE
+                  slot_hit = .FALSE.
                END IF
+            ELSE
+               slot_hit = .FALSE.
             END IF
-            IF (kept) THEN
+            IF (slot_hit) THEN
                ! The final update of the last step ran at this A; only the field differs. xkp_shift and grp_phases
                ! keep that update's values, as every reader runs after a later update rewrites them
                CALL restore_kp_store(sbe_env, ikp_local)
@@ -1013,28 +1018,33 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'build_kp_store'
 
-      INTEGER                                            :: handle, max_local_nkp, n_ao, n_kp
+      INTEGER                                            :: handle, max_local_nkp
       INTEGER(KIND=int_8)                                :: store_bytes
+      LOGICAL                                            :: fits, one_spin
 
       CALL timeset(routineN, handle)
 
       ! 16 bytes per element of S, S^-1, H0, the eigenvectors and d_x,y,z, 8 per eigenvalue, on the rank with the
       ! most k-points
       max_local_nkp = MAXVAL(sbe_env%kpoints%kp_dist(2, :) - sbe_env%kpoints%kp_dist(1, :) + 1)
-      n_ao = sbe_env%n_ao
-      store_bytes = (16_int_8*7*INT(n_ao, int_8)**2 + 8_int_8*n_ao)*max_local_nkp
-      sbe_env%store_ready = (sbe_env%n_spin == 1) .AND. (store_bytes <= max_kp_store_bytes)
+      store_bytes = (16_int_8*7*INT(sbe_env%n_ao, int_8)**2 + 8_int_8*sbe_env%n_ao)*max_local_nkp
+      ! One spin: a slot holds no spin index
+      one_spin = sbe_env%n_spin == 1
+      fits = store_bytes <= max_kp_store_bytes
+      sbe_env%store_ready = one_spin .AND. fits
 
       IF (sbe_env%store_ready) THEN
-         n_kp = sbe_env%local_nkp
          DEALLOCATE (sbe_env%store_valid, sbe_env%store_vector_potential, sbe_env%overlap_store, &
                      sbe_env%inv_overlap_store, sbe_env%ham_zero_store, sbe_env%eigvectors_store, &
                      sbe_env%moments_store, sbe_env%eigvals_store)
-         ALLOCATE (sbe_env%store_valid(n_kp), source=.FALSE.)
-         ALLOCATE (sbe_env%store_vector_potential(3, n_kp), sbe_env%eigvals_store(n_ao, n_kp))
-         ALLOCATE (sbe_env%overlap_store(n_ao, n_ao, n_kp), sbe_env%inv_overlap_store(n_ao, n_ao, n_kp), &
-                   sbe_env%ham_zero_store(n_ao, n_ao, n_kp), sbe_env%eigvectors_store(n_ao, n_ao, n_kp), &
-                   sbe_env%moments_store(3, n_ao, n_ao, n_kp))
+         ALLOCATE (sbe_env%store_valid(sbe_env%local_nkp), source=.FALSE.)
+         ALLOCATE (sbe_env%store_vector_potential(3, sbe_env%local_nkp))
+         ALLOCATE (sbe_env%eigvals_store(sbe_env%n_ao, sbe_env%local_nkp))
+         ALLOCATE (sbe_env%overlap_store(sbe_env%n_ao, sbe_env%n_ao, sbe_env%local_nkp))
+         ALLOCATE (sbe_env%inv_overlap_store(sbe_env%n_ao, sbe_env%n_ao, sbe_env%local_nkp))
+         ALLOCATE (sbe_env%ham_zero_store(sbe_env%n_ao, sbe_env%n_ao, sbe_env%local_nkp))
+         ALLOCATE (sbe_env%eigvectors_store(sbe_env%n_ao, sbe_env%n_ao, sbe_env%local_nkp))
+         ALLOCATE (sbe_env%moments_store(3, sbe_env%n_ao, sbe_env%n_ao, sbe_env%local_nkp))
       END IF
 
       IF (unit_nr > 0) THEN
@@ -1045,7 +1055,7 @@ CONTAINS
                REAL(store_bytes, KIND=dp)/(1024.0_dp**3)
          ELSE
             WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of k-points with matrices kept between steps", 0
-            IF (sbe_env%n_spin /= 1) THEN
+            IF (.NOT. one_spin) THEN
                WRITE (unit_nr, "(A)") " SBE| k-point matrices not kept between steps: two spins"
             ELSE
                WRITE (unit_nr, "(A,F0.1,A)") " SBE| k-point matrices not kept between steps: they exceed ", &
