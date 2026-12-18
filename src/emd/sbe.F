@@ -69,6 +69,9 @@ MODULE sbe
    ! Bytes of stored group sums per rank: they come on top of the replicated real-space arrays, so above the
    ! cap a run that fits with image sums could run out of memory
    INTEGER(KIND=int_8), PARAMETER, PRIVATE :: max_group_sum_bytes = 2_int_8**30
+   ! Bytes of kept k-point matrices per rank: with image groups the store always fits, since their sums take
+   ! 128 n_grp n_ao² bytes per k-point against its 112 n_ao² + 8 n_ao, so the cap bites only without groups
+   INTEGER(KIND=int_8), PARAMETER, PRIVATE :: max_kp_store_bytes = 2_int_8**30
 
    PUBLIC :: run_propagation_sbe
 
@@ -158,6 +161,7 @@ CONTAINS
 
       ! After the lists and before the initial density, so that rho(0) and the propagation take the same path
       CALL build_image_groups(sbe_env, unit_nr)
+      CALL build_kp_store(sbe_env, unit_nr)
 
       ! Initialization of the density matrix
       ! Needs KS orbitals at full kp_dist -- need to get kpoint overlap and ham_zero
@@ -286,6 +290,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'propagate_local_kp'
 
       INTEGER                                            :: handle, ikp, ikp_local, ispin, k
+      LOGICAL                                            :: kept
       REAL(KIND=dp)                                      :: buffer
 
       CALL timeset(routineN, handle)
@@ -303,8 +308,24 @@ CONTAINS
             ! Set the matrices to the current field
             ! If there is more than one spin species
             ! All spinless matrices are updated, only the ispin matrices are updated
-            CALL update_kp_matrices(sbe_env, ikp=ikp, ispin_opt=ispin)
-            CALL diagonalize_ham_zero(sbe_env, ispin_opt=ispin)
+            ! A slot holds the matrices of (k-point, A) alone: H0, S and d in real space, their image lists and
+            ! group sums, the cell and the k-points stay fixed for the run, and a writer of any of them must clear
+            ! store_valid. The test is nested, since .AND. need not short-circuit and the store is empty when unused
+            kept = .FALSE.
+            IF (sbe_env%store_ready) THEN
+               IF (sbe_env%store_valid(ikp_local)) THEN
+                  kept = ALL(sbe_env%store_vector_potential(:, ikp_local) == sbe_env%vector_potential(:))
+               END IF
+            END IF
+            IF (kept) THEN
+               ! The final update of the last step ran at this A; only the field differs. xkp_shift and grp_phases
+               ! keep that update's values, as every reader runs after a later update rewrites them
+               CALL restore_kp_store(sbe_env, ikp_local)
+               CALL build_ham_kp(sbe_env, sbe_env%field, ispin)
+            ELSE
+               CALL update_kp_matrices(sbe_env, ikp=ikp, ispin_opt=ispin)
+               CALL diagonalize_ham_zero(sbe_env, ispin_opt=ispin)
+            END IF
             ! Log max idempotency violation in this k-point cycle
             ! Needed here, because only in this loop, the relevant S_kp matrix is calculated
             IF (do_info) THEN
@@ -313,6 +334,7 @@ CONTAINS
             END IF
             CALL propagate_density_at_kp(sbe_env, sbe_env%densmat(ispin, :, :, ikp_local), &
                                          sbe_env%densmat_next(ispin, :, :, ikp_local), ispin, ikp)
+            IF (sbe_env%store_ready) CALL save_kp_store(sbe_env, ikp_local)
          END DO
 
          ! All k-matrices are now evaluated at the next timestep, i.e. at time t+dt,
@@ -975,4 +997,116 @@ CONTAINS
       END DO
       CALL timestop(handle)
    END SUBROUTINE build_group_sums
+
+! **************************************************************************************************
+!> \brief Sets up the store that keeps S, S^-1, d_x,y,z, H0 and its eigenpairs of the final RK4 update per local
+!>        k-point, so that stage 1 of the next step, which runs at the same vector potential, restores them
+!> \param sbe_env SBE environment; store_ready is set when the store is used
+!> \param unit_nr Output unit, positive on the rank that prints
+!> \date 12.2026
+!> \author Maximilian Graml
+!> \note The decision uses replicated data only, so all ranks take the same path.
+! **************************************************************************************************
+   SUBROUTINE build_kp_store(sbe_env, unit_nr)
+      TYPE(sbe_env_type), INTENT(INOUT), POINTER         :: sbe_env
+      INTEGER, INTENT(IN)                                :: unit_nr
+
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'build_kp_store'
+
+      INTEGER                                            :: handle, max_local_nkp, n_ao, n_kp
+      INTEGER(KIND=int_8)                                :: store_bytes
+
+      CALL timeset(routineN, handle)
+
+      ! 16 bytes per element of S, S^-1, H0, the eigenvectors and d_x,y,z, 8 per eigenvalue, on the rank with the
+      ! most k-points
+      max_local_nkp = MAXVAL(sbe_env%kpoints%kp_dist(2, :) - sbe_env%kpoints%kp_dist(1, :) + 1)
+      n_ao = sbe_env%n_ao
+      store_bytes = (16_int_8*7*INT(n_ao, int_8)**2 + 8_int_8*n_ao)*max_local_nkp
+      sbe_env%store_ready = (sbe_env%n_spin == 1) .AND. (store_bytes <= max_kp_store_bytes)
+
+      IF (sbe_env%store_ready) THEN
+         n_kp = sbe_env%local_nkp
+         DEALLOCATE (sbe_env%store_valid, sbe_env%store_vector_potential, sbe_env%overlap_store, &
+                     sbe_env%inv_overlap_store, sbe_env%ham_zero_store, sbe_env%eigvectors_store, &
+                     sbe_env%moments_store, sbe_env%eigvals_store)
+         ALLOCATE (sbe_env%store_valid(n_kp), source=.FALSE.)
+         ALLOCATE (sbe_env%store_vector_potential(3, n_kp), sbe_env%eigvals_store(n_ao, n_kp))
+         ALLOCATE (sbe_env%overlap_store(n_ao, n_ao, n_kp), sbe_env%inv_overlap_store(n_ao, n_ao, n_kp), &
+                   sbe_env%ham_zero_store(n_ao, n_ao, n_kp), sbe_env%eigvectors_store(n_ao, n_ao, n_kp), &
+                   sbe_env%moments_store(3, n_ao, n_ao, n_kp))
+      END IF
+
+      IF (unit_nr > 0) THEN
+         IF (sbe_env%store_ready) THEN
+            WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of k-points with matrices kept between steps", &
+               sbe_env%kpoints%nkp
+            WRITE (unit_nr, "(A,T71,F10.3)") " SBE| Memory for kept k-point matrices, largest rank [GiB]", &
+               REAL(store_bytes, KIND=dp)/(1024.0_dp**3)
+         ELSE
+            WRITE (unit_nr, "(A,T71,I10)") " SBE| Number of k-points with matrices kept between steps", 0
+            IF (sbe_env%n_spin /= 1) THEN
+               WRITE (unit_nr, "(A)") " SBE| k-point matrices not kept between steps: two spins"
+            ELSE
+               WRITE (unit_nr, "(A,F0.1,A)") " SBE| k-point matrices not kept between steps: they exceed ", &
+                  REAL(max_kp_store_bytes, KIND=dp)/(1024.0_dp**3), " GiB per rank"
+            END IF
+         END IF
+      END IF
+
+      CALL timestop(handle)
+   END SUBROUTINE build_kp_store
+
+! **************************************************************************************************
+!> \brief Keeps the matrices of the final RK4 update of one local k-point, keyed on the vector potential they
+!>        belong to
+!> \param sbe_env SBE environment, with store_ready
+!> \param ikp_local Local index of the k-point
+!> \date 12.2026
+!> \author Maximilian Graml
+! **************************************************************************************************
+   SUBROUTINE save_kp_store(sbe_env, ikp_local)
+      TYPE(sbe_env_type), INTENT(INOUT), POINTER         :: sbe_env
+      INTEGER, INTENT(IN)                                :: ikp_local
+
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'save_kp_store'
+
+      INTEGER                                            :: handle
+
+      CALL timeset(routineN, handle)
+      sbe_env%overlap_store(:, :, ikp_local) = sbe_env%overlap_kp(:, :)
+      sbe_env%inv_overlap_store(:, :, ikp_local) = sbe_env%inv_overlap_kp(:, :)
+      sbe_env%ham_zero_store(:, :, ikp_local) = sbe_env%ham_zero_kp(1, :, :)
+      sbe_env%moments_store(:, :, :, ikp_local) = sbe_env%moments_kp(:, :, :)
+      sbe_env%eigvectors_store(:, :, ikp_local) = sbe_env%eigvectors(1, :, :)
+      sbe_env%eigvals_store(:, ikp_local) = sbe_env%eigvals(1, :)
+      sbe_env%store_vector_potential(:, ikp_local) = sbe_env%vector_potential_next(:)
+      sbe_env%store_valid(ikp_local) = .TRUE.
+      CALL timestop(handle)
+   END SUBROUTINE save_kp_store
+
+! **************************************************************************************************
+!> \brief Restores the matrices kept by save_kp_store for one local k-point; ham_kp is left to the caller
+!> \param sbe_env SBE environment, with store_ready
+!> \param ikp_local Local index of the k-point
+!> \date 12.2026
+!> \author Maximilian Graml
+! **************************************************************************************************
+   SUBROUTINE restore_kp_store(sbe_env, ikp_local)
+      TYPE(sbe_env_type), INTENT(INOUT), POINTER         :: sbe_env
+      INTEGER, INTENT(IN)                                :: ikp_local
+
+      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'restore_kp_store'
+
+      INTEGER                                            :: handle
+
+      CALL timeset(routineN, handle)
+      sbe_env%overlap_kp(:, :) = sbe_env%overlap_store(:, :, ikp_local)
+      sbe_env%inv_overlap_kp(:, :) = sbe_env%inv_overlap_store(:, :, ikp_local)
+      sbe_env%ham_zero_kp(1, :, :) = sbe_env%ham_zero_store(:, :, ikp_local)
+      sbe_env%moments_kp(:, :, :) = sbe_env%moments_store(:, :, :, ikp_local)
+      sbe_env%eigvectors(1, :, :) = sbe_env%eigvectors_store(:, :, ikp_local)
+      sbe_env%eigvals(1, :) = sbe_env%eigvals_store(:, ikp_local)
+      CALL timestop(handle)
+   END SUBROUTINE restore_kp_store
 END MODULE sbe
