@@ -325,8 +325,8 @@ CONTAINS
             END IF
             IF (slot_hit) THEN
                ! S, S^-1, d, H0 and its eigenpairs at (k, A) from the slot, then H^eff with this step's E, which can
-               ! differ from the E of the slot's update by the rounding of t. xkp_shift and grp_phases keep the last
-               ! update's values, maybe another k-point's: every reader runs after the next update rewrites them
+               ! differ from the E of the slot's update by the rounding of t. xkp_shift and grp_phases depend on A
+               ! alone and may hold another A's, from the last update; every reader runs after the next one rewrites them
                CALL restore_kp_store(sbe_env, ikp_local)
                CALL build_ham_kp(sbe_env, sbe_env%field, ispin)
             ELSE
