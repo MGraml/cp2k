@@ -48,6 +48,13 @@ $$
 d^*_{\nu \mu} (\vec{k}) = d_{\mu \nu} + \mathrm{i} \frac{\partial S_{\mu \nu}}{\partial \vec{k}}
 $$
 
+The SCF Hamiltonian satisfies $H^0_{\nu\mu}(-\vec{R}) = H^0_{\mu\nu}(\vec{R})$ only to its numerical
+accuracy, so before the propagation both image cells of each pair get
+$\tfrac{1}{2}[H^0_{\mu\nu}(\vec{R}) + H^0_{\nu\mu}(-\vec{R})]$. Then $H^0(\vec{k})$ and its
+derivative $\partial H^0/\partial \vec{k}$, which enters the current, are Hermitian, and the current
+has no imaginary part beyond rounding. The output reports the largest
+$|H^0_{\nu\mu}(-\vec{R}) - H^0_{\mu\nu}(\vec{R})|$ before symmetrising.
+
 The interactions are included only on a simple phenomenological level via band
 [dephasing time](#CP2K_INPUT.FORCE_EVAL.DFT.REAL_TIME_PROPAGATION.STRONG_FIELD_PROPAGATION_IN_SOLIDS.DEPHASING_TIME)
 $T_2$, which adds a term in band basis
