@@ -162,6 +162,7 @@ CONTAINS
 
       ! After the lists and before the initial density, so that rho(0) and the propagation take the same path
       CALL build_image_groups(sbe_env, unit_nr)
+      ! The store serves the time loop only; rho(0) is built without it
       CALL build_kp_store(sbe_env, unit_nr)
 
       ! Initialization of the density matrix
@@ -304,7 +305,7 @@ CONTAINS
       ! Iterate over local group of kpoints
       DO ikp = sbe_env%kpoints%kp_dist(1, sbe_env%mepos), sbe_env%kpoints%kp_dist(2, sbe_env%mepos)
          ikp_local = ikp - sbe_env%kpoints%kp_dist(1, sbe_env%mepos) + 1
-         ! Recalculate the k-matrices at new kpoints
+         ! Set the k-matrices at the current A, restored from the store or recalculated
          DO ispin = 1, sbe_env%n_spin
             ! Set the matrices to the current field
             ! If there is more than one spin species
@@ -323,16 +324,18 @@ CONTAINS
                slot_hit = .FALSE.
             END IF
             IF (slot_hit) THEN
-               ! The final update of the last step ran at this A; only the field differs. xkp_shift and grp_phases
-               ! keep that update's values, as every reader runs after a later update rewrites them
+               ! S, S^-1, d, H0 and its eigenpairs at (k, A) from the slot, then H^eff with this step's E, which can
+               ! differ from the E of the slot's update by the rounding of t. xkp_shift and grp_phases keep the last
+               ! update's values, maybe another k-point's: every reader runs after the next update rewrites them
                CALL restore_kp_store(sbe_env, ikp_local)
                CALL build_ham_kp(sbe_env, sbe_env%field, ispin)
             ELSE
+               ! The same at k_t = k + h^T A/2π from the Bloch sums, then the eigenpairs
                CALL update_kp_matrices(sbe_env, ikp=ikp, ispin_opt=ispin)
                CALL diagonalize_ham_zero(sbe_env, ispin_opt=ispin)
             END IF
             ! Log max idempotency violation in this k-point cycle
-            ! Needed here, because only in this loop, the relevant S_kp matrix is calculated
+            ! Needed here, because only in this loop, the relevant S_kp matrix is set
             IF (do_info) THEN
                buffer = nonidempot_metric(sbe_env%densmat(ispin, :, :, ikp_local), sbe_env%overlap_kp, sbe_env%densmat_work)
                IF (buffer > max_nonidempot) max_nonidempot = buffer
@@ -647,15 +650,16 @@ CONTAINS
          ! Overwrite the original Hamiltonian
          sbe_env%ham_zero_kp(ispin, :, :) = sbe_env%ham_kp(ispin, :, :)
          ! ham_zero_kp is now manifestly Hermitian
+         ! H^eff(k_t) = H0(k_t) + Σ_j E_j d_j(k_t)
          CALL build_ham_kp(sbe_env, field, ispin)
       END DO
    END SUBROUTINE update_kp_matrices
 ! **************************************************************************************************
-!> \brief Builds the Hamiltonian at the current k-point from H0 and the field,
-!>        H_μν(k_t) = H0_μν(k_t) + Σ_j E_j d_j,μν(k_t), j = x, y, z
+!> \brief Builds the effective Hamiltonian at the current k-point from H0 and the field,
+!>        H^eff_μν(k_t) = H0_μν(k_t) + Σ_j E_j d_j,μν(k_t), j = x, y, z
 !> \param sbe_env SBE environment; reads ham_zero_kp and moments_kp, sets ham_kp
 !> \param field Electric field E
-!> \param ispin Spin of H0 and H
+!> \param ispin Spin of H0 and H^eff
 !> \date 12.2026
 !> \author Maximilian Graml
 ! **************************************************************************************************
@@ -1004,8 +1008,8 @@ CONTAINS
    END SUBROUTINE build_group_sums
 
 ! **************************************************************************************************
-!> \brief Sets up the store that keeps S, S^-1, d_x,y,z, H0 and its eigenpairs of the final RK4 update per local
-!>        k-point, so that stage 1 of the next step, which runs at the same vector potential, restores them
+!> \brief Sets up the store that keeps S, S^-1, d_x,y,z, H0 and its eigenpairs of the update at the end of each RK4
+!>        step per local k-point, so that the k1 term of the next step, at the same vector potential, restores them
 !> \param sbe_env SBE environment; store_ready is set when the store is used
 !> \param unit_nr Output unit, positive on the rank that prints
 !> \date 12.2026
@@ -1068,9 +1072,9 @@ CONTAINS
    END SUBROUTINE build_kp_store
 
 ! **************************************************************************************************
-!> \brief Keeps the matrices of the final RK4 update of one local k-point, keyed on the vector potential they
-!>        belong to
-!> \param sbe_env SBE environment, with store_ready
+!> \brief Keeps the matrices of the update at the end of the RK4 step for one local k-point, keyed on the vector
+!>        potential they belong to
+!> \param sbe_env SBE environment, with store_ready, hence one spin (index 1)
 !> \param ikp_local Local index of the k-point
 !> \date 12.2026
 !> \author Maximilian Graml
@@ -1097,7 +1101,7 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Restores the matrices kept by save_kp_store for one local k-point; ham_kp is left to the caller
-!> \param sbe_env SBE environment, with store_ready
+!> \param sbe_env SBE environment, with store_ready, hence one spin (index 1)
 !> \param ikp_local Local index of the k-point
 !> \date 12.2026
 !> \author Maximilian Graml
